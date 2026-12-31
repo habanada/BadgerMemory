@@ -302,6 +302,17 @@ begin
   end;
 end;
 
+// What an entry of a method family is to the named method, which is entry 0.
+function Relation(AIndex: Integer; ABaseFirst: Boolean): string;
+begin
+  if AIndex = 0 then
+    Result := ''
+  else if (AIndex = 1) and ABaseFirst then
+    Result := 'overridden '
+  else
+    Result := 'override ';
+end;
+
 function TSession.References(const AName: string; out AText: string): Boolean;
 var
   Output: TStringBuilder;
@@ -320,13 +331,22 @@ begin
         Break;
       Inc(I);
       Result := True;
-      Items := FFeatures.ReferencesOfSymbol(Info);
-      Output.AppendLine(Format('## %s %s: %d places  (%s)', [Info.Kind, Info.Qualified, Length(Items),
-        Place(Info.Declaration)]));
-      for Item in Items do
-        Output.AppendLine(Format('%s:%d  %s%s', [Relative(Item.Location.FileName), Item.Location.Line,
-          LineOf(Item.Location.FileName, Item.Location.Line), IfThen(Item.IsDeclaration, '   (declaration)',
-          IfThen(Item.IsWrite, '   (write)', ''))]));
+      var BaseFirst: Boolean;
+      var Outside: string;
+      var Related := FFeatures.Family(Info, BaseFirst, Outside);
+      var All := [Info] + Related;
+      for var K := 0 to High(All) do
+      begin
+        Items := FFeatures.ReferencesOfSymbol(All[K]);
+        Output.AppendLine(Format('## %s%s %s: %d places  (%s)', [Relation(K, BaseFirst), All[K].Kind,
+          All[K].Qualified, Length(Items), Place(All[K].Declaration)]));
+        for Item in Items do
+          Output.AppendLine(Format('%s:%d  %s%s', [Relative(Item.Location.FileName), Item.Location.Line,
+            LineOf(Item.Location.FileName, Item.Location.Line), IfThen(Item.IsDeclaration, '   (declaration)',
+            IfThen(Item.IsWrite, '   (write)', ''))]));
+      end;
+      if Outside <> '' then
+        Output.AppendLine('overrides ' + Outside + ', declared outside of the project');
     end;
     AText := Output.ToString;
   finally
@@ -351,10 +371,21 @@ begin
         Break;
       Inc(I);
       Result := True;
-      Output.AppendLine(Format('## callers of %s  (%s)', [Info.Qualified, Place(Info.Declaration)]));
-      for Item in FFeatures.Callers(Info) do
-        Output.AppendLine(Format('  %-40s %s:%d  %s', [Item.Container, Relative(Item.Location.FileName),
-          Item.Location.Line, LineOf(Item.Location.FileName, Item.Location.Line)]));
+      var BaseFirst: Boolean;
+      var Outside: string;
+      var Related := FFeatures.Family(Info, BaseFirst, Outside);
+      var All := [Info] + Related;
+      for var K := 0 to High(All) do
+      begin
+        var Calls := FFeatures.Callers(All[K]);
+        if (K > 0) and (Calls = nil) then
+          Continue;
+        Output.AppendLine(Format('## callers of %s%s  (%s)', [Relation(K, BaseFirst), All[K].Qualified,
+          Place(All[K].Declaration)]));
+        for Item in Calls do
+          Output.AppendLine(Format('  %-40s %s:%d  %s', [Item.Container, Relative(Item.Location.FileName),
+            Item.Location.Line, LineOf(Item.Location.FileName, Item.Location.Line)]));
+      end;
     end;
     AText := Output.ToString;
   finally
@@ -438,7 +469,20 @@ begin
       if Info.IsType then
         for Derived in FFeatures.Subtypes(Info) do
           Output.AppendLine(Format('derived: %s  %s', [Derived.Qualified, Place(Derived.Declaration)]));
+      var BaseFirst: Boolean;
+      var Outside: string;
+      var Related := FFeatures.Family(Info, BaseFirst, Outside);
+      for var K := 0 to High(Related) do
+      begin
+        Output.AppendLine(Format('same signature: %s%s  %s', [Relation(K + 1, BaseFirst), Related[K].Qualified,
+          Place(Related[K].Declaration)]));
+        Files.AddOrSetValue(LowerCase(Related[K].Declaration.FileName), True);
+      end;
+      if Outside <> '' then
+        Output.AppendLine('same signature: ' + Outside + ', declared outside of the project');
       Walk(Info, 1);
+      for var Other in Related do
+        Walk(Other, 1);
       Output.AppendLine(Format('%d routines or units affected in %d files%s', [Count, Files.Count,
         IfThen(Count >= MaxEntries, ' (list cut off)', '')]));
       Break;

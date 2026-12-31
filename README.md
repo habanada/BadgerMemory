@@ -50,6 +50,10 @@ badger history E2003
 badger solved <number> "Added the unit to the uses clause"
 ```
 
+For a virtual or interface method, `references`, `callers` and `impact` also list the other methods of the same
+slot: the overridden declaration and every override or implementation. A rename changes all of them and is refused
+if the method overrides one that is declared outside of the project.
+
 Options: `--root <folder>`, `--db <file>`, `--max <lines per block>`, `--depth <n>`, `--fpc`,
 `--platform <Win32|Win64>`, `--config <name>`, `--project <file.dproj>`.
 Exit code: 0 ok, 1 nothing found, 2 wrong call or error.

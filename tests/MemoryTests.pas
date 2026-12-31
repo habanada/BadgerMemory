@@ -184,6 +184,12 @@ type
     procedure AnOverloadSurvivesAHelperOfAnAncestor;
     [Test]
     procedure AttributesNameTheirClasses;
+    [Test]
+    procedure OverridesBelongToTheirVirtualMethod;
+    [Test]
+    procedure AnOverrideOfALibraryMethodIsNotRenamed;
+    [Test]
+    procedure ForwardedUpdatesAndNilledVariablesAreAccepted;
   end;
 
   [TestFixture]
@@ -1277,6 +1283,114 @@ begin
     begin
       FFeatures.Rename(File_('Main.pas'), Line, Col, 'btnAccept');
     end, EArgumentException);
+end;
+
+procedure TSettingsTests.OverridesBelongToTheirVirtualMethod;
+var
+  Session: TSession;
+  Features: TFeatures;
+  Workspace: TWorkspace;
+  Text: string;
+  Line, Col: Integer;
+  Files: string;
+begin
+  Put('Base.pas', ['unit Base;', 'interface', 'type',
+    '  TBase = class', '    function Name(A: Integer): string; virtual;', '  end;',
+    '  TOther = class', '    function Name(A: Integer): string; virtual;', '  end;',
+    'implementation', 'function TBase.Name(A: Integer): string;', 'begin', 'end;',
+    'function TOther.Name(A: Integer): string;', 'begin', 'end;', 'end.']);
+  Put('Sub.pas', ['unit Sub;', 'interface', 'uses Base;', 'type',
+    '  TMiddle = class(TBase)', '  end;',
+    '  TLeaf = class(TMiddle)', '    function Name(A: Integer): string; override;', '  end;',
+    'procedure Run(ABase: TBase);', 'implementation',
+    'function TLeaf.Name(A: Integer): string;', 'begin', 'end;',
+    'procedure Run(ABase: TBase);', 'begin', '  ABase.Name(1);', 'end;', 'end.']);
+
+  Session := TSession.Create(FFolder, '', False);
+  try
+    Assert.IsTrue(Session.References('TBase.Name', Text));
+    Assert.Contains(Text, 'override method TLeaf.Name');
+    Assert.IsFalse(Text.Contains('TOther'), Text);
+    Assert.IsTrue(Session.References('TLeaf.Name', Text));
+    Assert.Contains(Text, 'overridden method TBase.Name');
+    Assert.IsTrue(Session.Callers('TLeaf.Name', Text));
+    Assert.Contains(Text, 'Run');
+    Assert.IsTrue(Session.Impact('TLeaf.Name', 1, Text));
+    Assert.Contains(Text, 'overridden TBase.Name');
+    Assert.Contains(Text, 'Run');
+  finally
+    Session.Free;
+  end;
+
+  // Renaming at the override changes the base method and the call through it.
+  Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  Features := TFeatures.Create(Workspace);
+  try
+    Place('Sub.pas', 'Name', Line, Col);
+    Files := '';
+    for var Change in Features.Rename(File_('Sub.pas'), Line, Col, 'Title') do
+      Files := Files + ExtractFileName(Change.FileName) + ':' + Change.Line.ToString + ' ';
+    Assert.Contains(Files, 'Base.pas:5');
+    Assert.Contains(Files, 'Base.pas:11');
+    Assert.Contains(Files, 'Sub.pas:17');
+    Assert.IsFalse(Files.Contains('Base.pas:8'), Files);
+  finally
+    Features.Free;
+    Workspace.Free;
+  end;
+end;
+
+procedure TSettingsTests.AnOverrideOfALibraryMethodIsNotRenamed;
+var
+  Features: TFeatures;
+  Workspace: TWorkspace;
+  Line, Col: Integer;
+begin
+  Put('Own.pas', ['unit Own;', 'interface', 'uses System.Classes;', 'type',
+    '  TOwn = class(TStringList)', '    procedure Clear; override;', '  end;',
+    'implementation', 'procedure TOwn.Clear;', 'begin', 'end;', 'end.']);
+  Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  Features := TFeatures.Create(Workspace);
+  try
+    Place('Own.pas', 'Clear', Line, Col);
+    Assert.WillRaise(
+      procedure
+      begin
+        Features.Rename(File_('Own.pas'), Line, Col, 'Wipe');
+      end, EArgumentException);
+  finally
+    Features.Free;
+    Workspace.Free;
+  end;
+end;
+
+procedure TSettingsTests.ForwardedUpdatesAndNilledVariablesAreAccepted;
+var
+  Workspace: TWorkspace;
+  Rules: string;
+begin
+  Put('Quiet.pas', ['unit Quiet;', 'interface', 'uses System.Classes;', 'procedure Run(A, B: TStrings);',
+    'procedure BeginUpdate(A: TStrings);', 'implementation',
+    'procedure BeginUpdate(A: TStrings);', 'begin', '  A.BeginUpdate;', 'end;',
+    'procedure Run(A, B: TStrings);', 'var L: TStringList;', 'begin',
+    '  A.BeginUpdate;', '  B.BeginUpdate;', '  try', '    A.Clear;', '  finally', '    B.EndUpdate;',
+    '    A.EndUpdate;', '  end;', '  L := nil;', '  try', '    L.Free;', '    L := nil;',
+    '    L := TStringList.Create;', '  finally', '    L.Free;', '  end;', 'end;', 'end.']);
+  Put('Loud.pas', ['unit Loud;', 'interface', 'uses System.Classes;', 'procedure Run(A: TStrings);',
+    'implementation', 'procedure Run(A: TStrings);', 'begin', '  A.BeginUpdate;', '  A.Clear;',
+    '  A.EndUpdate;', 'end;', 'end.']);
+  Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  try
+    Rules := '';
+    for var Finding in LintFile(Workspace, File_('Quiet.pas')) do
+      Rules := Rules + Finding.Rule + ':' + Finding.Line.ToString + ' ';
+    Assert.AreEqual('', Rules);
+    for var Finding in LintFile(Workspace, File_('Loud.pas')) do
+      Rules := Rules + Finding.Rule + ':' + Finding.Line.ToString + ' ';
+    Assert.AreEqual('update-without-finally:8 ', Rules);
+  finally
+    Workspace.Free;
+  end;
 end;
 
 initialization

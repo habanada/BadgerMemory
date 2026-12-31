@@ -78,6 +78,7 @@ type
     function FormsNaming(const AName: string; ABinary: Boolean): TArray<string>;
     function ReferencesTo(const ATarget: TSymbolInfo; AOnlyFile: Boolean): TArray<TReference>;
     function ModelSymbol(const AInfo: TSymbolInfo): TSymbol;
+    function InProject(const AFile: string): Boolean;
   public
     constructor Create(AWorkspace: TWorkspace);
     destructor Destroy; override;
@@ -92,6 +93,10 @@ type
     function Highlights(const AFile: string; ALine, ACol: Integer): TArray<TReference>;
     // Overrides, implementations of an interface method or derived types.
     function Implementations(const AFile: string; ALine, ACol: Integer): TArray<TSymbolInfo>;
+    // The other methods that share the slot of a virtual or interface method: the declaration it overrides, first
+    // if there is one (ABaseFirst), and every override or implementation below it. AOutside names a declaration
+    // of the slot that lies outside of the project.
+    function Family(const ATarget: TSymbolInfo; out ABaseFirst: Boolean; out AOutside: string): TArray<TSymbolInfo>;
     function Completions(const AFile: string; ALine, ACol: Integer): TArray<TCompletionItem>;
     function SignatureHelp(const AFile: string; ALine, ACol: Integer; out AHelp: TSignatureHelp): Boolean;
     function Outline(const AFile: string): TArray<TOutlineItem>;
@@ -596,6 +601,13 @@ begin
       raise EArgumentException.CreateFmt('%s holds the name in the binary format; save it as text first',
         [Binary[0]]);
   end;
+  // Methods of one slot keep the same name.
+  var BaseFirst: Boolean;
+  var Outside: string;
+  var Related := Family(Target, BaseFirst, Outside);
+  if Outside <> '' then
+    raise EArgumentException.CreateFmt('%s overrides %s, which is declared outside of the project', [Target.Name,
+      Outside]);
   List := TList<TLocation>.Create;
   Seen := TDictionary<string, Boolean>.Create;
   try
@@ -618,10 +630,8 @@ begin
       if Symbol <> nil then
         AddAll(Info(Symbol));
     end;
-    // A virtual method and its overrides keep the same name.
-    if Target.IsRoutine and Target.IsVirtual then
-      for var Derived in Implementations(AFile, ALine, ACol) do
-        AddAll(Derived);
+    for var Other in Related do
+      AddAll(Other);
     Result := List.ToArray;
   finally
     Seen.Free;
@@ -814,6 +824,109 @@ begin
     List.Free;
     Seen.Free;
     Names.Free;
+  end;
+end;
+
+function TFeatures.InProject(const AFile: string): Boolean;
+begin
+  for var Root in FWorkspace.Settings.Roots do
+    if AFile.StartsWith(Root, True) then
+      Exit(True);
+  Result := False;
+end;
+
+function SameParameters(ALeft, ARight: TSymbol): Boolean;
+
+  function Types(ASymbol: TSymbol): string;
+  begin
+    Result := '';
+    if ASymbol.Members <> nil then
+      for var Item in ASymbol.Members do
+        if Item.Kind = skParam then
+          if Item.TypeRef <> nil then
+            Result := Result + Item.TypeRef.Text + ';'
+          else
+            Result := Result + ';';
+  end;
+
+begin
+  Result := SameText(Types(ALeft), Types(ARight));
+end;
+
+// The method of a type with the name and the parameters of another one.
+function SlotIn(AType, ALike: TSymbol): TSymbol;
+begin
+  var List := AType.MembersNamed(ALike.Name);
+  if List <> nil then
+    for var Item in List do
+      if Item.IsRoutine and SameParameters(Item, ALike) then
+        Exit(Item);
+  Result := nil;
+end;
+
+function TFeatures.Family(const ATarget: TSymbolInfo; out ABaseFirst: Boolean;
+  out AOutside: string): TArray<TSymbolInfo>;
+var
+  Symbol, Base, Member: TSymbol;
+  Resolver: TResolver;
+  Derived: TSymbolInfo;
+  Interface_: Boolean;
+begin
+  Result := nil;
+  ABaseFirst := False;
+  AOutside := '';
+  Symbol := ModelSymbol(ATarget);
+  if (Symbol = nil) or not Symbol.IsRoutine or (Symbol.Parent = nil) or not Symbol.Parent.IsType then
+    Exit;
+  Interface_ := Symbol.Parent.Kind = skInterface;
+  if not Interface_ and ([sfVirtual, sfAbstract, sfOverride] * Symbol.Flags = []) then
+    Exit;
+  Base := Symbol;
+  Resolver := NewResolver;
+  try
+    // Priming the resolver with the unit of the type.
+    var Context := Default(TContext);
+    Context.Model := Symbol.Owner;
+    Resolver.TypeOfExpression(Context, nil);
+    if sfOverride in Symbol.Flags then
+      for var Above in Resolver.Ancestors(Symbol.Parent) do
+      begin
+        Member := SlotIn(Above, Symbol);
+        if (Member = nil) or ([sfVirtual, sfAbstract, sfOverride] * Member.Flags = []) then
+          Continue;
+        if not InProject(Member.Owner.FileOf(Member.FileIndex)) then
+        begin
+          AOutside := Member.QualifiedName;
+          Break;
+        end;
+        Base := Member;
+      end;
+    if Base <> Symbol then
+    begin
+      Result := [Info(Base)];
+      ABaseFirst := True;
+    end;
+    var BaseKey := TResolver.KeyOf(Base.Parent);
+    for Derived in Subtypes(Info(Base.Parent)) do
+    begin
+      var Type_ := ModelSymbol(Derived);
+      if Type_ = nil then
+        Continue;
+      // Subtypes goes by names; a class of the same name elsewhere is not meant.
+      if not Interface_ then
+      begin
+        var Below := False;
+        for var Above in Resolver.Ancestors(Type_) do
+          Below := Below or (TResolver.KeyOf(Above) = BaseKey);
+        if not Below then
+          Continue;
+      end;
+      Member := SlotIn(Type_, Base);
+      if (Member <> nil) and (Member <> Symbol) and (Interface_ or (sfOverride in Member.Flags)) then
+        Result := Result + [Info(Member)];
+    end;
+  finally
+    Resolver.Free;
   end;
 end;
 

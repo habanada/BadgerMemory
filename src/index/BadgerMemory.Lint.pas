@@ -172,12 +172,29 @@ begin
   Result := SameText(Chain(Value), AName + '.Free') or SameText(Chain(Value), AName + '.Destroy');
 end;
 
+// The object of a call statement "X.BeginUpdate"; "Self" for a call without one, else empty.
+function UpdatedObject(AStatement: TNode; const AMethod: string): string;
+var
+  Value: TNode;
+begin
+  Result := '';
+  if (AStatement.Kind <> nkExpressionStatement) or (AStatement.Count = 0) then
+    Exit;
+  Value := AStatement[0];
+  if Value.Kind = nkCall then
+    Value := Value[0];
+  if (Value.Kind = nkMember) and SameText(Value.Name, AMethod) then
+    Result := Chain(Value[0])
+  else if (Value.Kind = nkIdentifier) and SameText(Value.Name, AMethod) then
+    Result := 'Self';
+end;
+
 // Rules over the statements of one block.
 procedure TLinter.Block(ANode: TNode);
 var
   I, J: Integer;
   Name: string;
-  Statement, Next: TNode;
+  Statement: TNode;
 begin
   for I := 0 to ANode.Count - 1 do
   begin
@@ -197,21 +214,22 @@ begin
           Break;
         end;
       end;
-    if (Statement.Kind = nkExpressionStatement) and (Statement.Count > 0) then
-    begin
-      var Value := Statement[0];
-      if Value.Kind = nkCall then
-        Value := Value[0];
-      if (Value.Kind = nkMember) and SameText(Value.Name, 'BeginUpdate') then
+    // Like a release: an "EndUpdate" of the same object later in the block that no "try" protects. A lone
+    // "BeginUpdate" is paired elsewhere.
+    var Updated := UpdatedObject(Statement, 'BeginUpdate');
+    if Updated <> '' then
+      for J := I + 1 to ANode.Count - 1 do
       begin
-        Next := nil;
-        if I + 1 < ANode.Count then
-          Next := ANode[I + 1];
-        if (Next = nil) or (Next.Kind <> nkTry) then
-          Add(Value, svWarning, 'update-without-finally',
-            'BeginUpdate is not followed by try..finally with EndUpdate');
+        if ANode[J].Kind = nkTry then
+          Break;
+        if SameText(UpdatedObject(ANode[J], 'EndUpdate'), Updated) then
+        begin
+          if J > I + 1 then
+            Add(Statement[0], svWarning, 'update-without-finally',
+              'EndUpdate is called without try..finally; an exception in between leaves the update open');
+          Break;
+        end;
       end;
-    end;
   end;
 end;
 
@@ -230,6 +248,10 @@ begin
     // "try X := TFoo.Create ... finally X.Free": a failing constructor leaves X undefined.
     for I := 0 to Body.Count - 1 do
     begin
+      // "X.Free; X := nil; X := TFoo.Create" is safe as well.
+      if (Body[I].Kind = nkAssign) and (Body[I].Count = 2) and (Body[I][1].Kind = nkNil) and
+        (Body[I][0].Kind = nkIdentifier) then
+        FNilled.AddOrSetValue(LowerCase(Body[I][0].Name), True);
       Name := ConstructedVariable(Body[I]);
       if (Name <> '') and not FNilled.ContainsKey(LowerCase(Name)) then
         for J := 0 to Part.Count - 1 do

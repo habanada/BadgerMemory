@@ -124,6 +124,8 @@ type
     function Rules(const ALines: array of string): string;
   public
     [Test]
+    procedure LocalTypeOfANestedRoutineOutlivesTheFirstWalk;
+    [Test]
     procedure LeakWithoutFinally;
     [Test]
     procedure ProtectedObjectIsAccepted;
@@ -1654,6 +1656,21 @@ begin
     Assert.AreEqual(0, Integer(Length(Diagnose(Workspace, File_('Make.pas')))), Text);
   finally
     Features.Free;
+    Workspace.Free;
+  end;
+end;
+
+procedure TLintTests.LocalTypeOfANestedRoutineOutlivesTheFirstWalk;
+begin
+  Put('Sample.pas', ['unit Sample;', 'interface', 'implementation', 'procedure Outer;', '  procedure Inner;', '  type',
+    '    TItem = record', '      Value: Integer;', '    end;', '  var', '    Item: TItem;', '  begin',
+    '    Item.Value := 1;', '  end;', 'begin', '  Inner;', 'end;', 'end.']);
+  var Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  try
+    for var Walk := 1 to 3 do
+      LintFile(Workspace, File_('Sample.pas'));
+    Assert.Pass;
+  finally
     Workspace.Free;
   end;
 end;

@@ -19,6 +19,8 @@ type
 
 // The file must have been parsed without errors, else nothing is reported.
 function Diagnose(AWorkspace: TWorkspace; const AFile: string): TArray<TProblem>;
+// The first used unit that cannot be read, empty if all can. Diagnose says nothing about such a file.
+function UnknownUnit(AWorkspace: TWorkspace; const AFile: string): string;
 
 implementation
 
@@ -72,9 +74,12 @@ begin
       else
         Result := tgFloat;
     nkString:
-      // One character can be a Char as well.
-      if (ANode.Name.StartsWith('''')) and (ANode.Name.Length > 4) and (ANode.Name.IndexOf('#') < 0) then
-        Result := tgString;
+      // One character, also a doubled quote, is a Char; a string takes it as well.
+      if (ANode.Name.StartsWith('''')) and (ANode.Name.IndexOf('#') < 0) then
+        if (ANode.Name.Length = 3) or (ANode.Name = '''''''''') then
+          Result := tgChar
+        else if ANode.Name.Length > 4 then
+          Result := tgString;
     nkIdentifier, nkMember:
       if (AType <> nil) and (AType.Kind = vtBuiltin) then
         Result := GroupOfName(AType.Name);
@@ -120,16 +125,17 @@ begin
   Result := False;
 end;
 
-// Whether every unit of the uses clauses can be read.
-function UsedUnitsKnown(AWorkspace: TWorkspace; AModel: TUnitModel): Boolean;
+function UnknownUnit(AWorkspace: TWorkspace; const AFile: string): string;
 begin
-  for var Name in AModel.UsesInterface + AModel.UsesImplementation do
-  begin
-    var Path := AWorkspace.FileOfUnit(Name);
-    if (Path = '') or (AWorkspace.ModelOfFile(Path) = nil) then
-      Exit(False);
-  end;
-  Result := True;
+  Result := '';
+  var Model := AWorkspace.ModelOfFile(AFile);
+  if Model <> nil then
+    for var Name in Model.UsesInterface + Model.UsesImplementation do
+    begin
+      var Path := AWorkspace.FileOfUnit(Name);
+      if (Path = '') or (AWorkspace.ModelOfFile(Path) = nil) then
+        Exit(Name);
+    end;
 end;
 
 function Accepts(ARoutine: TSymbol; ACount: Integer): Boolean;
@@ -200,7 +206,7 @@ begin
   Model := AWorkspace.ModelWithTree(AFile);
   if (Model = nil) or (Model.Parsed.Source.Diagnostics.Count > 0) or
     // The run-time library of FreePascal is not part of the project.
-    (DetectDialect(AWorkspace.TextOf(AFile), AFile) = dlFpc) or not UsedUnitsKnown(AWorkspace, Model) then
+    (DetectDialect(AWorkspace.TextOf(AFile), AFile) = dlFpc) or (UnknownUnit(AWorkspace, AFile) <> '') then
     Exit;
   List := TList<TProblem>.Create;
   Resolver := TResolver.Create(AWorkspace);

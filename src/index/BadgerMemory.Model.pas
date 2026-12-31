@@ -1174,7 +1174,8 @@ begin
     Result := nil;
 end;
 
-function SameParameters(ALeft, ARight: TSymbol): Boolean;
+// With AQualified, "Unit.TName" and "TName" count as the same type.
+function SameParameters(ALeft, ARight: TSymbol; AQualified: Boolean = False): Boolean;
 var
   I: Integer;
   L, R: TList<TSymbol>;
@@ -1197,7 +1198,9 @@ begin
     Result := L.Count = R.Count;
     if Result then
       for I := 0 to L.Count - 1 do
-        if (L[I].TypeRef <> nil) and (R[I].TypeRef <> nil) and not SameText(L[I].TypeRef.Text, R[I].TypeRef.Text) then
+        if (L[I].TypeRef <> nil) and (R[I].TypeRef <> nil) and not SameText(L[I].TypeRef.Text, R[I].TypeRef.Text) and
+          not (AQualified and (EndsText('.' + L[I].TypeRef.Text, R[I].TypeRef.Text) or
+          EndsText('.' + R[I].TypeRef.Text, L[I].TypeRef.Text))) then
           Exit(False);
   finally
     L.Free;
@@ -1239,15 +1242,18 @@ begin
     List := nil;
   Found := nil;
   Required := Symbol.ParamCount > 0;
+  // Types written alike first, so that overloads which differ only in the unit of a type stay apart.
   if List <> nil then
-    for Candidate in List do
-      if Candidate.IsRoutine and (Candidate.ImplLine = 0) and
-        (((Owner <> nil) and (sfClassMember in Candidate.Flags) = (sfClassMember in Symbol.Flags)) or (Owner = nil)) then
-        if SameParameters(Candidate, Symbol) then
-        begin
-          Found := Candidate;
-          Break;
-        end;
+    for var Qualified in [False, True] do
+      if Found = nil then
+        for Candidate in List do
+          if Candidate.IsRoutine and (Candidate.ImplLine = 0) and
+            (((Owner <> nil) and (sfClassMember in Candidate.Flags) = (sfClassMember in Symbol.Flags)) or (Owner = nil)) then
+            if SameParameters(Candidate, Symbol, Qualified) then
+            begin
+              Found := Candidate;
+              Break;
+            end;
   // An implementation may leave the parameter list out.
   if (Found = nil) and (List <> nil) and not Required then
     for Candidate in List do

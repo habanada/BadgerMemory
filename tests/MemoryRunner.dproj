@@ -65,6 +65,7 @@
         <DCCReference Include="..\src\index\BadgerMemory.Workspace.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Resolver.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Features.pas"/>
+        <DCCReference Include="..\src\index\BadgerMemory.TreeRules.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Lint.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Store.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Check.pas"/>
@@ -74,6 +75,7 @@
         <DCCReference Include="..\src\server\BadgerMemory.Lsp.pas"/>
         <DCCReference Include="..\src\server\BadgerMemory.Mcp.pas"/>
         <DCCReference Include="MemoryTests.pas"/>
+        <DCCReference Include="RecoveryTests.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

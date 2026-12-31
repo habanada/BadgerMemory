@@ -28,6 +28,7 @@ uses
   BadgerMemory.Workspace in '..\src\index\BadgerMemory.Workspace.pas',
   BadgerMemory.Resolver in '..\src\index\BadgerMemory.Resolver.pas',
   BadgerMemory.Features in '..\src\index\BadgerMemory.Features.pas',
+  BadgerMemory.TreeRules in '..\src\index\BadgerMemory.TreeRules.pas',
   BadgerMemory.Lint in '..\src\index\BadgerMemory.Lint.pas',
   BadgerMemory.Store in '..\src\index\BadgerMemory.Store.pas',
   BadgerMemory.Check in '..\src\index\BadgerMemory.Check.pas',
@@ -37,7 +38,8 @@ uses
   BadgerMemory.Stdio in '..\src\server\BadgerMemory.Stdio.pas',
   BadgerMemory.Lsp in '..\src\server\BadgerMemory.Lsp.pas',
   BadgerMemory.Mcp in '..\src\server\BadgerMemory.Mcp.pas',
-  MemoryTests in 'MemoryTests.pas';
+  MemoryTests in 'MemoryTests.pas',
+  RecoveryTests in 'RecoveryTests.pas';
 
 var
   Runner: ITestRunner;

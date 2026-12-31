@@ -81,7 +81,7 @@ type
 implementation
 
 uses
-  System.IOUtils, System.StrUtils, System.Math, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports, BadgerMemory.Diagnose, BadgerMemory.Refactor, BadgerMemory.Generate, BadgerMemory.Resolver, BadgerMemory.Model, BadgerMemory.Tools, System.RegularExpressions;
+  System.IOUtils, System.StrUtils, System.Math, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports, BadgerMemory.Diagnose, BadgerMemory.Dfm, BadgerMemory.Refactor, BadgerMemory.Generate, BadgerMemory.Resolver, BadgerMemory.Model, BadgerMemory.Tools, System.RegularExpressions;
 
 const
   MaxTargets = 5;
@@ -217,6 +217,9 @@ end;
 
 function TSession.Targets(const AName: string): TArray<TSymbolInfo>;
 begin
+  // Looking up nothing must not reach the index.
+  if Trim(AName) = '' then
+    Exit(nil);
   Result := FFeatures.Lookup(AName);
 end;
 
@@ -652,8 +655,31 @@ begin
   Output := TStringBuilder.Create;
   try
     Count := 0;
+    var Unchecked := 0;
     for var Item in Files do
     begin
+      // Silence about a file that was skipped must not read as "no errors".
+      var Missing := '';
+      if not IsFormFile(Item) then
+        Missing := UnknownUnit(FWorkspace, Item);
+      if Missing <> '' then
+      begin
+        Inc(Unchecked);
+        if Unchecked <= 10 then
+          Output.AppendLine(Format('%s: not checked, unit ''%s'' was not found', [Item, Missing]));
+      end;
+      if not IsFormFile(Item) then
+        for var Finding in LintFile(FWorkspace, Item, False) do
+          if (Finding.Severity = svError) and (MatchText(Finding.Rule,
+            ['syntax', 'declaration-mismatch', 'implemented-twice', 'undeclared-method', 'missing-implementation',
+            'declared-twice', 'overload-missing', 'unit-uses-itself', 'outside-loop', 'exit-value', 'loop-variable-assigned',
+            'constant-assigned', 'duplicate-case-label'])) then
+          begin
+            Inc(Count);
+            if Count <= Max(200, FMaxLines) then
+              Output.AppendLine(Format('%s(%d,%d): %s [%s]', [Item, Finding.Line, Finding.Col, Finding.Message,
+                Finding.Rule]));
+          end;
       for var Problem in Diagnose(FWorkspace, Item) do
       begin
         Inc(Count);
@@ -662,7 +688,8 @@ begin
             Problem.Rule]));
       end;
     end;
-    Output.AppendLine(Format('%d files, %d errors', [Length(Files), Count]));
+    Output.AppendLine(Format('%d files, %d errors%s', [Length(Files), Count,
+      IfThen(Unchecked > 0, Format(', %d not checked', [Unchecked]), '')]));
     AText := Output.ToString;
     Result := True;
   finally
@@ -920,11 +947,41 @@ begin
   end;
 end;
 
+// "System.SysUtils" and "SysUtils" name the same unit.
+function Unscoped(const AName: string): string;
+begin
+  Result := AName;
+  for var Scope in ['System.', 'Vcl.', 'Winapi.', 'Data.'] do
+    if StartsText(Scope, Result) then
+      Exit(Result.Substring(Length(Scope)));
+end;
+
 function TSession.AddUnit(const AFile, AUnit: string; AImplementation: Boolean; out AText: string): Boolean;
 var
   Changes: TArray<TChange>;
 begin
   var Path := FullPath(AFile);
+  // Naming a unit twice does not compile, also not with and without its scope.
+  var Model := FWorkspace.ModelOfFile(Path);
+  if Model <> nil then
+  begin
+    var Wanted := Unscoped(AUnit);
+    for var Name in Model.UsesInterface do
+      if SameText(Unscoped(Name), Wanted) then
+      begin
+        AText := Name + ' is already used'#10;
+        Exit(True);
+      end;
+    for var Name in Model.UsesImplementation do
+      if SameText(Unscoped(Name), Wanted) then
+      begin
+        if AImplementation then
+          AText := Name + ' is already used'#10
+        else
+          AText := Name + ' is used in the implementation; move it by hand if the interface needs it'#10;
+        Exit(True);
+      end;
+  end;
   var Imports := TImports.Create(FWorkspace);
   try
     Changes := nil;

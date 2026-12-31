@@ -178,8 +178,8 @@ An `except` block that holds a comment counts as intended.
 
 ## Limits
 
-- BadgerMemory is not a compiler: type errors and undeclared identifiers are not reported as diagnostics. The
-  VS Code extension can show the messages of the Delphi compiler instead.
+- BadgerMemory is not a compiler: many type errors are not reported. The VS Code extension can show the messages of
+  the Delphi compiler instead.
 - Overloads are chosen by the number and the basic types of the arguments, not by every rule of the compiler.
 - A library without sources needs `dcu32int.exe`; without it, names that lead into it stay unresolved.
 - Names in inline assembler are not resolved.
@@ -196,6 +196,15 @@ a number of arguments that no declaration accepts, and assignments of literals o
 A finding is made only where everything that could declare a name is known, so some errors of the compiler stay
 unreported: files with syntax errors or with unknown units, FreePascal files, "with" statements on unknown values and
 most computed expressions are not judged.
+
+The syntax tree of a single file shows further errors, which need no other unit: a method without an implementation or
+without a declaration, a heading that differs from its declaration, names declared twice, a missing `overload`,
+`Break` and `Continue` outside of a loop, `Exit` with a value in a procedure, assignments to a loop variable or an
+untyped constant and repeated case labels. These are not judged while the file has syntax errors.
+
+A block that lacks its `end` is reported at the heading of the next routine, together with the name of the routine
+that is not closed; the routines behind it are read as usual. An unclosed comment or conditional block hides the rest
+of the file.
 
 ## Refactorings
 
@@ -232,3 +241,5 @@ everything that something refers to.
 
 It stays silent outside Pascal projects and when there is nothing to report. A patch for `badger patch` consists of
 blocks of `<<<<`, the old lines, `====`, the new lines and `>>>>`; every old text has to occur exactly once.
+Only whole lines match. The encoding and the line break of each line are kept; a text that the encoding of the file
+cannot hold is refused.

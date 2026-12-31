@@ -44,6 +44,9 @@ type
     FPos: Integer;
     FFpc: Boolean;
     FDepth: Integer;
+    // The routine whose body is read, and the place of the last message.
+    FRoutine: string;
+    FReported: string;
     // Tokens
     function Cur: TToken; inline;
     function Peek(AOffset: Integer = 1): TToken;
@@ -51,6 +54,8 @@ type
     function Sym(const ASymbol: string): Boolean; inline;
     function Word(const AWord: string): Boolean; inline;
     function IsName(AOffset: Integer = 0): Boolean;
+    function AtRoutineHeading: Boolean;
+    function Unclosed(const AExpected: string): string;
     procedure Next; inline;
     function Accept(AKeyword: TKeyword): Boolean;
     function AcceptSym(const ASymbol: string): Boolean;
@@ -204,6 +209,26 @@ begin
   Result := (Token.Kind = tkIdentifier) and ((Token.Keyword = kwNone) or (Token.Keyword = kwOut));
 end;
 
+// "procedure Name" never stands inside a block or an expression, so meeting it there means that an "end" is
+// missing. An anonymous method has no name.
+function TParser.AtRoutineHeading: Boolean;
+var
+  Offset: Integer;
+begin
+  Offset := 0;
+  if Kw(kwClass) then
+    Offset := 1;
+  Result := ((Peek(Offset).Keyword in [kwProcedure, kwFunction, kwConstructor, kwDestructor]) or
+    (Offset = 1) and Peek(1).Is_('operator')) and IsName(Offset + 1);
+end;
+
+function TParser.Unclosed(const AExpected: string): string;
+begin
+  Result := '"' + AExpected + '" expected';
+  if AtRoutineHeading and (FRoutine <> '') then
+    Result := Result + ' before the next routine, a block of ' + FRoutine + ' is not closed';
+end;
+
 procedure TParser.Next;
 begin
   if FPos < FTokens.Count - 1 then
@@ -240,6 +265,11 @@ end;
 
 procedure TParser.Report(const AMessage: string);
 begin
+  // Every open level of a broken construct fails at the same token; the first message says it.
+  var Place := Format('%d:%d:%d', [Cur.FileIndex, Cur.Line, Cur.Col]);
+  if Place = FReported then
+    Exit;
+  FReported := Place;
   FSource.Report(Cur.FileIndex, Cur.Line, Cur.Col, AMessage);
 end;
 
@@ -415,7 +445,9 @@ begin
     Finish(Section);
   end;
   if not Accept(kwEnd) then
-    Report('"end." expected');
+    Report('"end." expected')
+  else if not Sym('.') then
+    Report('"." expected behind the final "end"');
 end;
 
 procedure TParser.ParseProgram(ARoot: TNode);
@@ -528,6 +560,19 @@ begin
   while Cur.Kind <> tkEof do
   begin
     Before := FPos;
+    // Local declarations of a routine without a block: the next method follows.
+    if (AContext = rcImplementation) and (AParent.Kind in [nkRoutine, nkAnonymousMethod]) and AtRoutineHeading and
+      (Kw(kwClass) or (Peek(2).Text = '.') or (Peek(2).Text = '<')) then
+      Exit;
+    // "end" closes nothing here, unless it is the last one of the file.
+    if (AContext <> rcClass) and not (AParent.Kind in [nkRoutine, nkAnonymousMethod]) and Kw(kwEnd) and
+      (Peek.Text <> '.') and (Peek.Kind <> tkEof) then
+    begin
+      Report('unexpected "end", no block is open here');
+      Next;
+      AcceptSym(';');
+      Continue;
+    end;
     try
       if not ParseDeclaration(AParent, AContext) then
       begin
@@ -1145,6 +1190,8 @@ begin
         Routine.Add(Qualifier);
         Next;
         Part := Cur;
+        if AtRoutineHeading then
+          Fail('method name expected');
         Routine.Line := Cur.Line;
         Routine.Col := Cur.Col;
         // Operators of a record may be named like symbols in FreePascal.
@@ -1205,6 +1252,8 @@ end;
 // Local declarations and the block of a routine.
 procedure TParser.ParseBody(ARoutine: TNode);
 begin
+  var Outer := FRoutine;
+  FRoutine := Format('%s (line %d)', [ARoutine.Name, ARoutine.Line]);
   Inc(FDepth);
   try
     if FDepth > MaxDepth then
@@ -1214,13 +1263,19 @@ begin
       ARoutine.Add(ParseBlock)
     else if Kw(kwAsm) then
       ARoutine.Add(ParseAsm)
+    else if AtRoutineHeading then
+    begin
+      Report('"begin" expected, ' + FRoutine + ' has no block');
+      Exit;
+    end
     else
       Fail('"begin" expected');
+    if not AcceptSym(';') and (Cur.Kind <> tkEof) and not Sym('.') then
+      Report('";" expected after the routine');
   finally
     Dec(FDepth);
+    FRoutine := Outer;
   end;
-  if not AcceptSym(';') and (Cur.Kind <> tkEof) and not Sym('.') then
-    Report('";" expected after the routine');
 end;
 
 { Types }
@@ -1961,7 +2016,7 @@ begin
   Next;
   ParseStatements(Result);
   if not Accept(kwEnd) then
-    Report('"end" expected');
+    Report(Unclosed('end'));
   Finish(Result);
 end;
 
@@ -1976,6 +2031,8 @@ begin
       kwEnd, kwUntil, kwExcept, kwFinally, kwElse, kwFinalization, kwImplementation:
         Exit;
     end;
+    if AtRoutineHeading then
+      Exit;
     Before := FPos;
     try
       AParent.Add(ParseStatement);
@@ -1983,7 +2040,7 @@ begin
         case Cur.Keyword of
           kwEnd, kwUntil, kwExcept, kwFinally, kwElse, kwFinalization:
         else
-          if Cur.Kind <> tkEof then
+          if (Cur.Kind <> tkEof) and not AtRoutineHeading then
             Fail('";" expected');
         end;
     except
@@ -2006,7 +2063,7 @@ begin
             Next;
             Break;
           end
-          else if Kw(kwImplementation) or Kw(kwInitialization) then
+          else if Kw(kwImplementation) or Kw(kwInitialization) or AtRoutineHeading then
             Exit;
           Next;
         end;
@@ -2050,12 +2107,12 @@ begin
   Next;
   while Cur.Kind <> tkEof do
   begin
-    if Kw(kwEnd) and (Peek(-1).Text <> '@') and (Peek(-1).Text <> '.') then
+    if Kw(kwEnd) and (Peek(-1).Text <> '@') and (Peek(-1).Text <> '.') or AtRoutineHeading then
       Break;
     Next;
   end;
   if not Accept(kwEnd) then
-    Report('"end" expected after "asm"');
+    Report(Unclosed('end'));
   // FreePascal: the list of modified registers.
   if FFpc and Sym('[') then
   begin
@@ -2212,6 +2269,8 @@ begin
         ParseStatements(Part);
       Finish(Part);
     end
+    else if AtRoutineHeading then
+      Fail(Unclosed('except" or "finally'))
     else
       Fail('"except" or "finally" expected');
     Expect(kwEnd, 'end');
@@ -2238,7 +2297,7 @@ var
 begin
   Result := nil;
   // The empty statement, as in "if A then else B".
-  if Cur.Keyword in [kwEnd, kwElse, kwUntil, kwExcept, kwFinally] then
+  if (Cur.Keyword in [kwEnd, kwElse, kwUntil, kwExcept, kwFinally]) or AtRoutineHeading then
     Exit;
   Inc(FDepth);
   try
@@ -2384,6 +2443,8 @@ begin
       end
       else
       begin
+        if (Target.Kind = nkBinary) and (Target.Name = '=') then
+          FSource.Report(Target.FileIndex, Target.Line, Target.Col, '":=" expected, "=" only compares');
         Result := TNode.Create(nkExpressionStatement);
         Result.Line := Target.Line;
         Result.Col := Target.Col;
@@ -2569,6 +2630,9 @@ begin
       end;
     tkString:
       begin
+        // Only assembler code, which is not read as expressions, writes double quotes.
+        if Cur.Text.StartsWith('"') then
+          Report('a string is written in single quotes');
         Result := Start(nkString, Cur.Text);
         Next;
         // "'a'^M" joins control characters to a literal.
@@ -2859,6 +2923,8 @@ function TParser.ParseAnonymousMethod: TNode;
 var
   ResultNode: TNode;
 begin
+  if AtRoutineHeading then
+    Fail('expression expected');
   Result := Start(nkAnonymousMethod, LowerCase(Cur.Text));
   try
     Next;

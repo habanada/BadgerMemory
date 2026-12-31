@@ -122,18 +122,52 @@ begin
   end;
 end;
 
+type
+  TTextLine = record
+    Text, Break_: string;
+  end;
+
+function LinesOf(const ASource: string): TArray<TTextLine>;
+begin
+  Result := nil;
+  var Start := 1;
+  var I := 1;
+  while I <= Length(ASource) do
+  begin
+    if (ASource[I] = #13) or (ASource[I] = #10) then
+    begin
+      var Width := 1;
+      if (ASource[I] = #13) and (I < Length(ASource)) and (ASource[I + 1] = #10) then
+        Width := 2;
+      var Line: TTextLine;
+      Line.Text := Copy(ASource, Start, I - Start);
+      Line.Break_ := Copy(ASource, I, Width);
+      Result := Result + [Line];
+      Inc(I, Width);
+      Start := I;
+    end
+    else
+      Inc(I);
+  end;
+  if Start <= Length(ASource) then
+  begin
+    var Last: TTextLine;
+    Last.Text := Copy(ASource, Start, MaxInt);
+    Last.Break_ := '';
+    Result := Result + [Last];
+  end;
+end;
+
 function PatchFile(const AFile, APatch: string; out AText: string): Boolean;
 var
   Encoding: TEncoding;
-  Olds, News: TArray<string>;
+  Olds, News: TArray<TArray<string>>;
+  Old, New_: TArray<string>;
+  Lines: TArray<TTextLine>;
 begin
-  Result := True;
   var Bytes := TFile.ReadAllBytes(AFile);
-  var Bom := (Length(Bytes) >= 3) and (Bytes[0] = $EF) and (Bytes[1] = $BB) and (Bytes[2] = $BF);
-  var Skip := 0;
-  if Bom then
-    Skip := 3;
-  Encoding := TEncoding.UTF8;
+  Encoding := nil;
+  var Skip := TEncoding.GetBufferEncoding(Bytes, Encoding, TEncoding.UTF8);
   var Source := '';
   try
     Source := Encoding.GetString(Bytes, Skip, Length(Bytes) - Skip);
@@ -144,21 +178,24 @@ begin
   if (Source = '') and (Length(Bytes) > Skip) then
   begin
     Encoding := TEncoding.ANSI;
+    Skip := 0;
     Source := Encoding.GetString(Bytes);
   end;
-  var Windows_ := Source.Contains(#13#10);
-  Source := Source.Replace(#13#10, #10);
+  Lines := LinesOf(Source);
 
   // The blocks of the patch.
   var State := 0;
-  var Old := '';
-  var New_ := '';
-  for var Line in APatch.Replace(#13#10, #10).Split([#10]) do
+  Old := nil;
+  New_ := nil;
+  var Patch := APatch;
+  if (Patch <> '') and (Patch[1] = #$FEFF) then
+    Delete(Patch, 1, 1);
+  for var Line in Patch.Replace(#13#10, #10).Split([#10]) do
     if (State = 0) and (Line = '<<<<') then
     begin
       State := 1;
-      Old := '';
-      New_ := '';
+      Old := nil;
+      New_ := nil;
     end
     else if (State = 1) and (Line = '====') then
       State := 2
@@ -169,30 +206,78 @@ begin
       News := News + [New_];
     end
     else if State = 1 then
-      Old := Old + Line + #10
+      Old := Old + [Line]
     else if State = 2 then
-      New_ := New_ + Line + #10;
+      New_ := New_ + [Line];
   if (State <> 0) or (Olds = nil) then
     raise EArgumentException.Create('a patch is made of "<<<<", old lines, "====", new lines and ">>>>"');
 
+  // Whole lines are compared, so that a text never matches in the middle of a line.
   for var I := 0 to High(Olds) do
   begin
-    var First := Pos(Olds[I], Source);
-    if (Olds[I] = '') or (First = 0) or (PosEx(Olds[I], Source, First + 1) > 0) then
+    var Found := 0;
+    var At := -1;
+    if Olds[I] <> nil then
+      for var First := 0 to Length(Lines) - Length(Olds[I]) do
+      begin
+        var Same := True;
+        for var K := 0 to High(Olds[I]) do
+          if Lines[First + K].Text <> Olds[I][K] then
+          begin
+            Same := False;
+            Break;
+          end;
+        if Same then
+        begin
+          Inc(Found);
+          At := First;
+        end;
+      end;
+    if Found <> 1 then
     begin
-      AText := Format('block %d: the old text occurs %s; nothing written'#10,
-        [I + 1, IfThen(First = 0, 'nowhere', 'more than once')]);
+      AText := Format('block %d: the old lines occur %s; nothing written'#10,
+        [I + 1, IfThen(Found = 0, 'nowhere', 'more than once')]);
       Exit(False);
     end;
-    Source := Copy(Source, 1, First - 1) + News[I] + Copy(Source, First + Length(Olds[I]), MaxInt);
+    // New lines end like the lines they replace; the last one keeps the end of the last replaced line.
+    var Break_ := Lines[At].Break_;
+    if Break_ = '' then
+      if At > 0 then
+        Break_ := Lines[At - 1].Break_
+      else
+        Break_ := sLineBreak;
+    var Inserted: TArray<TTextLine> := nil;
+    SetLength(Inserted, Length(News[I]));
+    for var K := 0 to High(News[I]) do
+    begin
+      Inserted[K].Text := News[I][K];
+      Inserted[K].Break_ := Break_;
+    end;
+    if Inserted <> nil then
+      Inserted[High(Inserted)].Break_ := Lines[At + High(Olds[I])].Break_;
+    Lines := Copy(Lines, 0, At) + Inserted + Copy(Lines, At + Length(Olds[I]), MaxInt);
   end;
-  if Windows_ then
-    Source := Source.Replace(#10, #13#10);
+
+  var Builder := TStringBuilder.Create;
+  try
+    for var Line in Lines do
+      Builder.Append(Line.Text).Append(Line.Break_);
+    Source := Builder.ToString;
+  finally
+    Builder.Free;
+  end;
   var Output := Encoding.GetBytes(Source);
-  if Bom then
-    Output := TEncoding.UTF8.GetPreamble + Output;
+  // An ANSI file cannot hold every character; writing "?" instead would go unnoticed.
+  if Encoding.GetString(Output) <> Source then
+  begin
+    AText := 'the new text has characters that the encoding of the file cannot hold; nothing written'#10;
+    Exit(False);
+  end;
+  if Skip > 0 then
+    Output := Encoding.GetPreamble + Output;
   TFile.WriteAllBytes(AFile, Output);
   AText := Format('%d blocks replaced in %s'#10, [Length(Olds), ExtractFileName(AFile)]);
+  Result := True;
 end;
 
 function BridgeScript(const AName: string): string;

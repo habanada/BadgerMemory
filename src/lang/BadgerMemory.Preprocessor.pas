@@ -581,7 +581,14 @@ begin
             FResult.Report(AFileIndex, Token.Line, Token.Col, 'unterminated comment');
       else
         if Reading then
+        begin
+          // A literal ends on its line; an odd number of quotes means that the closing one is missing.
+          if (Token.Kind = tkString) and ((Token.Text[1] = '''') or (Token.Text[1] = '#')) and
+            Odd(Token.Text.CountChar('''')) and
+            not Token.Text.Contains(#10) then
+            FResult.Report(AFileIndex, Token.Line, Token.Col, 'unterminated string');
           Emit(Token);
+        end;
       end;
     until False;
   finally

@@ -1,4 +1,4 @@
-﻿{
+{
   SPDX-FileCopyrightText: 2026 Selahattin Erkoc
   SPDX-License-Identifier: MIT
 }
@@ -34,7 +34,8 @@ function AddForwards(AWorkspace: TWorkspace; const AFile: string; out AAdded: TA
 implementation
 
 uses
-  System.StrUtils, System.Math, BadgerMemory.Lexer, BadgerMemory.Ast, BadgerMemory.Model, BadgerMemory.Resolver;
+  System.StrUtils, System.Math, BadgerMemory.Lexer, BadgerMemory.Ast, BadgerMemory.Model, BadgerMemory.Resolver,
+  BadgerMemory.TreeRules;
 
 type
   // Text to insert, collected per line so that several additions keep their order.
@@ -381,21 +382,41 @@ var
     end;
   end;
 
+  // "IShape.Area = ComputeArea" provides a method under another name; "implements" hands a whole interface to a
+  // property. Both are collected, names in lower case.
+  procedure Provided(ANode: TNode; ASeen, ADelegated: TDictionary<string, Boolean>);
+  begin
+    if ANode = nil then
+      Exit;
+    if ANode.Kind = nkResolution then
+      ASeen.AddOrSetValue(LowerCase(ANode.Name.Substring(ANode.Name.LastIndexOf('.') + 1)), True);
+    for var I := 0 to ANode.Count - 1 do
+      if (ANode.Kind = nkSpecifier) and (ANode.Name = 'implements') then
+      begin
+        var Name := ANode[I].Name;
+        ADelegated.AddOrSetValue(LowerCase(Name.Substring(Name.LastIndexOf('.') + 1)), True);
+      end
+      else
+        Provided(ANode[I], ASeen, ADelegated);
+  end;
+
   // Methods of implemented interfaces that neither the class nor an ancestor has.
   procedure Interfaces(AClass: TSymbol; var AImplementations: string);
   var
     Declarations: TArray<string>;
-    Seen: TDictionary<string, Boolean>;
+    Seen, Delegated: TDictionary<string, Boolean>;
   begin
     if (AClass.Kind <> skClass) or (AClass.Ancestors = nil) then
       Exit;
     Declarations := nil;
     Seen := TDictionary<string, Boolean>.Create;
+    Delegated := TDictionary<string, Boolean>.Create;
     try
+      Provided(AClass.Node, Seen, Delegated);
       for var Ref in AClass.Ancestors do
       begin
         var Contract := Resolver.TypeNamed(Source.Model, Ref.Name);
-        if (Contract = nil) or (Contract.Kind <> skInterface) then
+        if (Contract = nil) or (Contract.Kind <> skInterface) or Delegated.ContainsKey(LowerCase(Contract.Name)) then
           Continue;
         for var Part in [Contract] + Resolver.Ancestors(Contract) do
         begin
@@ -427,6 +448,7 @@ var
       end;
       Declare(Source, Insertions, AClass, 'public', False, Declarations, Opened);
     finally
+      Delegated.Free;
       Seen.Free;
     end;
   end;
@@ -438,6 +460,9 @@ begin
   Insertions := TInsertions.Create;
   Resolver := TResolver.Create(AWorkspace);
   try
+    for var Problem in CheckTree(Source.Model.Parsed.Root) do
+      if Problem.Differs then
+        raise EArgumentException.CreateFmt('line %d: %s; correct it first', [Problem.Line, Problem.Message]);
     var Wanted: TSymbol := nil;
     if AType <> '' then
       Wanted := Source.TypeNamed(AType);
@@ -967,6 +992,13 @@ begin
         if not (Symbol.Kind in [skClass, skInterface]) or not SameText(Symbol.Name, Token.Text) or
           (Symbol.FileIndex <> 0) or (Symbol.StartLine <= Token.Line) or MatchText(Symbol.Name, AAdded) or
           Code.Is_(I + 1, '=') then
+          Continue;
+        // "Name = class;" above the use is the forward declaration that is asked for.
+        var Declared := False;
+        for var J := I - 1 downto Section + 1 do
+          Declared := Declared or SameText(Code.Items[J].Text, Symbol.Name) and Code.Is_(J + 1, '=') and
+            Code.Is_(J + 3, ';') and MatchText(Code.Items[J + 2].Text, ['class', 'interface', 'dispinterface']);
+        if Declared then
           Continue;
         // Declared in the same section: no other section word lies between.
         var Same := True;

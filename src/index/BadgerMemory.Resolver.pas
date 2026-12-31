@@ -1517,7 +1517,11 @@ begin
   begin
     if Symbol = nil then
     begin
-      Symbol := FModel.LocalType(ANode, FRoutine);
+      // The model keeps the type, so it cannot hang below a symbol that ends with this resolver.
+      var Lasting := FRoutine;
+      while (Lasting <> nil) and FPool.Contains(Lasting) do
+        Lasting := Lasting.Parent;
+      Symbol := FModel.LocalType(ANode, Lasting);
       if (Symbol <> nil) and (Symbol.Members <> nil) then
         for var Member in Symbol.Members do
           if Member.Node <> nil then

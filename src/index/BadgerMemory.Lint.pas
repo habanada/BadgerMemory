@@ -33,7 +33,7 @@ implementation
 uses
   System.StrUtils, BadgerMemory.Ast, BadgerMemory.Lexer, BadgerMemory.Preprocessor, BadgerMemory.Resolver,
   BadgerMemory.Dfm, BadgerMemory.Forms,
-  BadgerMemory.Diagnose;
+  BadgerMemory.Diagnose, BadgerMemory.TreeRules;
 
 type
   TLinter = class
@@ -566,6 +566,18 @@ begin
       Finding.Message := Item.Message;
       Findings.Add(Finding);
     end;
+    var Missing := UnknownUnit(AWorkspace, AFile);
+    if Missing <> '' then
+    begin
+      Finding.FileName := AFile;
+      Finding.Line := 1;
+      Finding.Col := 1;
+      Finding.Len := 1;
+      Finding.Severity := svInfo;
+      Finding.Rule := 'not-checked';
+      Finding.Message := Format('unit ''%s'' was not found, names and types of this file are not checked', [Missing]);
+      Findings.Add(Finding);
+    end;
     // What the compiler would reject; this runs while typing as well.
     for var Problem in Diagnose(AWorkspace, AFile) do
     begin
@@ -578,6 +590,22 @@ begin
       Finding.Message := Problem.Message;
       Findings.Add(Finding);
     end;
+    // Against a broken tree every method behind the defect would be reported.
+    if Model.Parsed.Source.Diagnostics.Count = 0 then
+      for var Problem in CheckTree(Model.Parsed.Root) do
+      begin
+        Finding.FileName := AFile;
+        Finding.Line := Problem.Line;
+        Finding.Col := Problem.Col;
+        Finding.Len := Problem.Len;
+        if Problem.Sure then
+          Finding.Severity := svError
+        else
+          Finding.Severity := svWarning;
+        Finding.Rule := Problem.Rule;
+        Finding.Message := Problem.Message;
+        Findings.Add(Finding);
+      end;
     if ARules then
     begin
       Findings.AddRange(LintForm(AWorkspace, AFile));

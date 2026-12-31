@@ -29,6 +29,7 @@ uses
   BadgerMemory.Workspace in 'src\index\BadgerMemory.Workspace.pas',
   BadgerMemory.Resolver in 'src\index\BadgerMemory.Resolver.pas',
   BadgerMemory.Features in 'src\index\BadgerMemory.Features.pas',
+  BadgerMemory.TreeRules in 'src\index\BadgerMemory.TreeRules.pas',
   BadgerMemory.Lint in 'src\index\BadgerMemory.Lint.pas',
   BadgerMemory.Store in 'src\index\BadgerMemory.Store.pas',
   BadgerMemory.Check in 'src\index\BadgerMemory.Check.pas',
@@ -199,6 +200,10 @@ begin
     Session.MaxLines := MaxLines;
     Found := True;
     Text := '';
+    // These work on a name or a file; without one there is nothing to do.
+    if MatchText(Command, ['api', 'signature', 'unused', 'complete', 'add', 'replace', 'declare', 'extract', 'empty',
+      'forward', 'missing']) then
+      Need(Argument);
     if Command = 'index' then
       Found := Session.Index(Text)
     else if Command = 'notes' then
@@ -410,6 +415,11 @@ begin
   try
     Run;
   except
+    on E: EConvertError do
+    begin
+      Writeln(ErrOutput, E.Message);
+      ExitCode := 2;
+    end;
     on E: EArgumentException do
     begin
       Writeln(ErrOutput, E.Message);

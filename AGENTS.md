@@ -13,13 +13,14 @@ For agents and scripts. `badger.exe` answers questions about Pascal sources with
 | What breaks if it changes? | `badger impact <name>` |
 | Which units are connected? | `badger dependencies <unit>` |
 | What was decided or learned before? | `badger notes [<name>]`, `badger history [<code or text>]` |
+| Which defines and paths apply? | `badger settings` |
 
 Names are written as in the source, `TFoo` or `TFoo.Bar`.
 
 ## While working
 
-- After changing a file, `badger lint <file>` reports syntax errors and common mistakes without a compiler. A
-  clean result does not prove that the project compiles.
+- After changing a file, `badger lint <file>` reports syntax errors, common mistakes and event handlers that a
+  form names but the class lacks, without a compiler. A clean result does not prove that the project compiles.
 - After a failed build, `badger history-import <log>` records the errors; after the fix,
   `badger solved <number> "<what solved it>"`. Before fixing, `badger history <code>` shows earlier solutions.
 - A decision or rule that is not visible in the code is recorded with `badger decision` or `badger rule`, with

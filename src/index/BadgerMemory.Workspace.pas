@@ -14,15 +14,25 @@ uses
 type
   TWorkspaceSettings = record
     Roots: TArray<string>;       // project folders, searched and indexed
-    Libraries: TArray<string>;   // folders of units that are only read on demand
+    Libraries: TArray<string>;   // folders of units that are only read on demand, with their subfolders
+    SearchPaths: TArray<string>; // unit search paths of the projects, without subfolders
+    IdePaths: TArray<string>;    // library search path of the IDE, without subfolders
+    BrowsingPaths: TArray<string>; // browsing path of the IDE, without subfolders
+    Aliases: TArray<string>;     // "OldName=NewName"
+    Projects: TArray<string>;    // project files whose settings are used
+    DcuTool: string;             // decompiler for units without source, empty to leave them unknown
+    Config: string;              // configuration of the first project
+    Platform: string;            // "Win32", "Win64", ...
     IncludePaths: TArray<string>;
     Defines: TArray<string>;
     Namespaces: TArray<string>;  // unit scope names, "System", "Vcl", ...
     Fpc: Boolean;
     Win32: Boolean;
-    // Folders and settings of the .dproj files below the roots, and the library of the installed compiler.
-    class function ForFolder(const AFolder: string; AFpc: Boolean = False): TWorkspaceSettings; static;
-    procedure ReadProject(const ADproj: string);
+    // Folders and settings of the project files below the root, the library paths of the IDE and the library of the
+    // installed compiler. An empty platform or configuration is the one the first project has active; AProject
+    // names the only project file to read.
+    class function ForFolder(const AFolder: string; AFpc: Boolean = False; const APlatform: string = '';
+      const AConfig: string = ''; const AProject: string = ''): TWorkspaceSettings; static;
   end;
 
   TWorkspace = class
@@ -31,6 +41,7 @@ type
     FRootFiles: TList<string>;
     FByName: TDictionary<string, string>;     // lower case unit name -> file
     FScores: TDictionary<string, Integer>;
+    FDcus: TDictionary<string, string>;       // lower case unit name -> .dcu file
     FModels: TObjectDictionary<string, TUnitModel>;
     FTimes: TDictionary<string, TDateTime>;
     FOverlays: TDictionary<string, string>;
@@ -40,6 +51,10 @@ type
     FGeneration: Integer;
     procedure Scan;
     procedure AddUnitFile(const AFile: string; AScore: Integer);
+    procedure AddFolder(const AFolder: string; AScore: Integer);
+    procedure AddDcuFolder(const AFolder: string);
+    // The .dcu file for a unit name, with or without a scope name.
+    function FindDcu(const AKey: string; out AFile: string): Boolean;
     function Score(const AFile: string; ABase: Integer): Integer;
     function IsRootFile(const AFile: string): Boolean;
     function Load(const AFile: string; AKeepTree: Boolean = False): TUnitModel;
@@ -63,6 +78,8 @@ type
     // A unit as named in a uses clause; nil if it is unknown.
     function ModelOfUnit(const AName: string): TUnitModel;
     function TextOf(const AFile: string): string;
+    // An editor buffer replaces the file.
+    function HasOverlay(const AFile: string): Boolean;
     // Text of an open editor that replaces the file on disk.
     procedure SetOverlay(const AFile, AText: string);
     procedure RemoveOverlay(const AFile: string);
@@ -84,40 +101,30 @@ function FpcSourceFolder: string;
 implementation
 
 uses
-  System.IOUtils, System.StrUtils, System.Win.Registry, Winapi.Windows, BadgerMemory.Parser, BadgerMemory.Files;
+  System.IOUtils, System.StrUtils, System.Generics.Defaults, BadgerMemory.Parser, BadgerMemory.Files,
+  BadgerMemory.Project, BadgerMemory.Dcu;
 
 const
   DefaultNamespaces: array[0..13] of string = ('System', 'System.Win', 'Winapi', 'Vcl', 'Vcl.Imaging', 'Data',
     'Data.Win', 'Xml', 'Xml.Win', 'Web', 'Soap', 'FMX', 'Datasnap', 'Vcl.Touch');
 
-function DelphiSourceFolder: string;
+function DefaultNamespaceList: TArray<string>;
 var
-  Registry: TRegistry;
-  Versions: TStringList;
-  I: Integer;
-  Folder: string;
+  Name: string;
 begin
-  Result := '';
-  Registry := TRegistry.Create(KEY_READ);
-  Versions := TStringList.Create;
-  try
-    Registry.RootKey := HKEY_CURRENT_USER;
-    if not Registry.OpenKeyReadOnly('Software\Embarcadero\BDS') then
-      Exit;
-    Registry.GetKeyNames(Versions);
-    Registry.CloseKey;
-    Versions.Sort;
-    for I := Versions.Count - 1 downto 0 do
-      if Registry.OpenKeyReadOnly('Software\Embarcadero\BDS\' + Versions[I]) then
-      begin
-        Folder := Registry.ReadString('RootDir');
-        Registry.CloseKey;
-        if (Folder <> '') and TDirectory.Exists(TPath.Combine(Folder, 'source')) then
-          Exit(TPath.Combine(Folder, 'source'));
-      end;
-  finally
-    Versions.Free;
-    Registry.Free;
+  Result := nil;
+  for Name in DefaultNamespaces do
+    Result := Result + [Name];
+end;
+
+function DelphiSourceFolder: string;
+begin
+  Result := TIdeSettings.Installed.Root;
+  if Result <> '' then
+  begin
+    Result := TPath.Combine(Result, 'source');
+    if not TDirectory.Exists(Result) then
+      Result := '';
   end;
 end;
 
@@ -137,23 +144,137 @@ end;
 
 { TWorkspaceSettings }
 
-class function TWorkspaceSettings.ForFolder(const AFolder: string; AFpc: Boolean): TWorkspaceSettings;
+// Project files below a folder, those nearest to it first.
+function ProjectFiles(const ARoot, APattern: string): TArray<string>;
 var
-  Root, Project, Source, Name: string;
+  Item: string;
+begin
+  Result := nil;
+  for Item in TDirectory.GetFiles(ARoot, APattern, TSearchOption.soAllDirectories) do
+    if not IsExcluded(Item.Substring(Length(ARoot) + 1)) then
+      Result := Result + [Item];
+  TArray.Sort<string>(Result, TComparer<string>.Construct(
+    function(const ALeft, ARight: string): Integer
+    begin
+      Result := Length(ALeft.Split([PathDelim])) - Length(ARight.Split([PathDelim]));
+      if Result = 0 then
+        Result := CompareText(ALeft, ARight);
+    end));
+end;
+
+procedure Merge(var AList: TArray<string>; const AItems: TArray<string>);
+var
+  Item: string;
+begin
+  for Item in AItems do
+    if IndexText(Item, AList) < 0 then
+      AList := AList + [Item];
+end;
+
+procedure Add(var ASettings: TWorkspaceSettings; const AInfo: TProjectInfo);
+begin
+  Merge(ASettings.Defines, AInfo.Defines);
+  Merge(ASettings.SearchPaths, AInfo.SearchPaths);
+  // The compiler looks for include files in the unit search path too.
+  Merge(ASettings.IncludePaths, AInfo.IncludePaths);
+  Merge(ASettings.IncludePaths, AInfo.SearchPaths);
+  Merge(ASettings.Namespaces, AInfo.Namespaces);
+  Merge(ASettings.Aliases, AInfo.Aliases);
+  // Units listed by the project may lie outside of its folder.
+  for var Item in AInfo.Files do
+    Merge(ASettings.SearchPaths, [ExcludeTrailingPathDelimiter(ExtractFilePath(Item))]);
+end;
+
+// The value most projects have, the one found first among equals.
+function Prevailing(const AValues: TArray<string>): string;
+var
+  Value, Other: string;
+  Count, Best: Integer;
+begin
+  Result := '';
+  Best := 0;
+  for Value in AValues do
+  begin
+    Count := 0;
+    for Other in AValues do
+      if SameText(Value, Other) then
+        Inc(Count);
+    if Count > Best then
+    begin
+      Best := Count;
+      Result := Value;
+    end;
+  end;
+end;
+
+// All projects are read for one platform and configuration: the given ones, else those most projects have active.
+procedure ReadProjects(var ASettings: TWorkspaceSettings; const AIde: TIdeSettings);
+var
+  Infos: TArray<TProjectInfo>;
+  Platforms, Configs: TArray<string>;
+  I: Integer;
+begin
+  SetLength(Infos, Length(ASettings.Projects));
+  Platforms := nil;
+  Configs := nil;
+  for I := 0 to High(Infos) do
+    if SameText(ExtractFileExt(ASettings.Projects[I]), '.dproj') then
+    begin
+      Infos[I] := ReadDelphiProject(ASettings.Projects[I], ASettings.Config, ASettings.Platform, AIde);
+      Platforms := Platforms + [Infos[I].Platform];
+      Configs := Configs + [Infos[I].Config];
+    end
+    else
+      Infos[I] := ReadLazarusProject(ASettings.Projects[I]);
+  if ASettings.Platform = '' then
+    ASettings.Platform := Prevailing(Platforms);
+  if ASettings.Config = '' then
+    ASettings.Config := Prevailing(Configs);
+  for I := 0 to High(Infos) do
+  begin
+    if SameText(ExtractFileExt(ASettings.Projects[I]), '.dproj') and
+      not (SameText(Infos[I].Platform, ASettings.Platform) and SameText(Infos[I].Config, ASettings.Config)) then
+      Infos[I] := ReadDelphiProject(ASettings.Projects[I], ASettings.Config, ASettings.Platform, AIde);
+    Add(ASettings, Infos[I]);
+  end;
+end;
+
+class function TWorkspaceSettings.ForFolder(const AFolder: string; AFpc: Boolean; const APlatform, AConfig,
+  AProject: string): TWorkspaceSettings;
+var
+  Root, Source, Name: string;
+  Projects: TArray<string>;
+  Ide: TIdeSettings;
+  Search, Browsing: TArray<string>;
 begin
   Result := Default(TWorkspaceSettings);
   Root := ExcludeTrailingPathDelimiter(TPath.GetFullPath(AFolder));
   Result.Roots := [Root];
   Result.Fpc := AFpc;
+  Result.Platform := APlatform;
+  Result.Config := AConfig;
+  Result.DcuTool := DefaultDcuTool;
+  Ide := TIdeSettings.Installed;
+  Projects := nil;
   if TDirectory.Exists(Root) then
   begin
     if not Result.Fpc then
       Result.Fpc := (Length(TDirectory.GetFiles(Root, '*.lpi')) > 0) or (Length(TDirectory.GetFiles(Root, '*.lpr')) > 0)
         or (Length(TDirectory.GetFiles(Root, '*.lpk')) > 0);
-    for Project in TDirectory.GetFiles(Root, '*.dproj', TSearchOption.soAllDirectories) do
-      if not IsExcluded(Project.Substring(Length(Root) + 1)) then
-        Result.ReadProject(Project);
+    if AProject <> '' then
+      Projects := [TPath.GetFullPath(TPath.Combine(Root, AProject))]
+    else if Result.Fpc then
+      Projects := ProjectFiles(Root, '*.lpi') + ProjectFiles(Root, '*.lpk')
+    else
+      Projects := ProjectFiles(Root, '*.dproj');
+    for Name in Projects do
+      if TFile.Exists(Name) then
+        Result.Projects := Result.Projects + [Name];
+    ReadProjects(Result, Ide);
   end;
+  if Result.Platform = '' then
+    Result.Platform := 'Win64';
+  Result.Win32 := SameText(Result.Platform, 'Win32');
   if Result.Fpc then
   begin
     Source := FpcSourceFolder;
@@ -168,70 +289,14 @@ begin
     Source := DelphiSourceFolder;
     if Source <> '' then
       Result.Libraries := Result.Libraries + [Source];
-    for Name in DefaultNamespaces do
-      Result.Namespaces := Result.Namespaces + [Name];
+    Ide.LibraryPaths(Result.Platform, Search, Browsing);
+    Result.IdePaths := Search;
+    // The sources of the compiler are read with their subfolders already.
+    for Name in Browsing do
+      if (Source = '') or not Name.StartsWith(Source, True) then
+        Result.BrowsingPaths := Result.BrowsingPaths + [Name];
+    Merge(Result.Namespaces, DefaultNamespaceList);
   end;
-end;
-
-// Reads defines, search paths, scope names and referenced units of a Delphi project.
-procedure TWorkspaceSettings.ReadProject(const ADproj: string);
-var
-  Text, Folder: string;
-
-  function Values(const ATag: string): TArray<string>;
-  var
-    Position, Finish: Integer;
-    Item: string;
-  begin
-    Result := nil;
-    Position := Pos('<' + ATag + '>', Text);
-    while Position > 0 do
-    begin
-      Inc(Position, Length(ATag) + 2);
-      Finish := PosEx('</' + ATag + '>', Text, Position);
-      if Finish = 0 then
-        Break;
-      for Item in Copy(Text, Position, Finish - Position).Split([';']) do
-        if (Item.Trim <> '') and not Item.Contains('$(' + ATag + ')') then
-          Result := Result + [Item.Trim];
-      Position := PosEx('<' + ATag + '>', Text, Finish);
-    end;
-  end;
-
-  procedure AddPath(var AList: TArray<string>; const APath: string);
-  var
-    Full: string;
-  begin
-    if APath.Contains('$(') then
-      Exit;
-    try
-      Full := ExcludeTrailingPathDelimiter(TPath.GetFullPath(TPath.Combine(Folder, APath)));
-    except
-      Exit;
-    end;
-    if TDirectory.Exists(Full) and (IndexText(Full, AList) < 0) then
-      AList := AList + [Full];
-  end;
-
-var
-  Item: string;
-begin
-  try
-    Text := TFile.ReadAllText(ADproj);
-  except
-    Exit;
-  end;
-  Folder := ExtractFilePath(ADproj);
-  for Item in Values('DCC_Define') do
-    if (IndexText(Item, Defines) < 0) and not SameText(Item, 'RELEASE') then
-      Defines := Defines + [Item];
-  for Item in Values('DCC_UnitSearchPath') do
-    AddPath(Libraries, Item);
-  for Item in Values('DCC_IncludePath') do
-    AddPath(IncludePaths, Item);
-  for Item in Values('DCC_Namespace') do
-    if IndexText(Item, Namespaces) < 0 then
-      Namespaces := Namespaces + [Item];
 end;
 
 { TWorkspace }
@@ -243,6 +308,7 @@ begin
   FRootFiles := TList<string>.Create;
   FByName := TDictionary<string, string>.Create;
   FScores := TDictionary<string, Integer>.Create;
+  FDcus := TDictionary<string, string>.Create;
   FModels := TObjectDictionary<string, TUnitModel>.Create([doOwnsValues]);
   FTimes := TDictionary<string, TDateTime>.Create;
   FOverlays := TDictionary<string, string>.Create;
@@ -259,6 +325,7 @@ begin
   FTimes.Free;
   FModels.Free;
   FScores.Free;
+  FDcus.Free;
   FByName.Free;
   FRootFiles.Free;
   inherited;
@@ -302,6 +369,49 @@ begin
   end;
 end;
 
+// The units directly in a folder, as the compiler searches its paths.
+procedure TWorkspace.AddFolder(const AFolder: string; AScore: Integer);
+var
+  Search: TSearchRec;
+begin
+  if FindFirst(AFolder + PathDelim + '*.*', faAnyFile and not faDirectory, Search) <> 0 then
+    Exit;
+  try
+    repeat
+      AddUnitFile(AFolder + PathDelim + Search.Name, AScore);
+    until FindNext(Search) <> 0;
+  finally
+    System.SysUtils.FindClose(Search);
+  end;
+end;
+
+// The first folder that holds a unit wins, as for the compiler.
+procedure TWorkspace.AddDcuFolder(const AFolder: string);
+var
+  Search: TSearchRec;
+begin
+  if FindFirst(AFolder + PathDelim + '*.dcu', faAnyFile and not faDirectory, Search) <> 0 then
+    Exit;
+  try
+    repeat
+      FDcus.TryAdd(LowerCase(ChangeFileExt(Search.Name, '')), AFolder + PathDelim + Search.Name);
+    until FindNext(Search) <> 0;
+  finally
+    System.SysUtils.FindClose(Search);
+  end;
+end;
+
+function TWorkspace.FindDcu(const AKey: string; out AFile: string): Boolean;
+var
+  Space: string;
+begin
+  Result := FDcus.TryGetValue(AKey, AFile);
+  if not Result then
+    for Space in FSettings.Namespaces do
+      if FDcus.TryGetValue(LowerCase(Space) + '.' + AKey, AFile) then
+        Exit(True);
+end;
+
 procedure TWorkspace.Scan;
 var
   Root, Folder, Item: string;
@@ -325,6 +435,19 @@ begin
       for Folder in IncludeFolders(Root) do
         FIncludes.Add(Folder);
     end;
+  for Root in FSettings.SearchPaths do
+    AddFolder(Root, 300);
+  for Root in FSettings.IdePaths do
+    AddFolder(Root, 200);
+  if FSettings.DcuTool <> '' then
+  begin
+    for Root in FSettings.SearchPaths do
+      AddDcuFolder(Root);
+    for Root in FSettings.IdePaths do
+      AddDcuFolder(Root);
+  end;
+  for Root in FSettings.BrowsingPaths do
+    AddFolder(Root, 100);
   for Root in FSettings.Libraries do
     if TDirectory.Exists(Root) then
     begin
@@ -348,12 +471,23 @@ var
 begin
   Scan;
   Key := LowerCase(AName);
+  for var Alias in FSettings.Aliases do
+    if SameText(Alias.Split(['='])[0], AName) and (Length(Alias.Split(['='])) = 2) then
+      Key := LowerCase(Alias.Split(['='])[1]);
   if FByName.TryGetValue(Key, Result) then
     Exit;
   for Space in FSettings.Namespaces do
     if FByName.TryGetValue(LowerCase(Space) + '.' + Key, Result) then
       Exit;
+  // A unit without source; its interface is produced when it is first asked for.
   Result := '';
+  var Dcu := '';
+  if FindDcu(Key, Dcu) then
+  begin
+    Result := DcuInterface(FSettings.DcuTool, Dcu);
+    // Also an empty result is kept, so that a unit that cannot be read is tried once.
+    FByName.AddOrSetValue(Key, Result);
+  end;
 end;
 
 function TWorkspace.UnitNames: TArray<string>;
@@ -361,13 +495,17 @@ var
   Item: string;
 begin
   Scan;
-  Result := nil;
-  SetLength(Result, FByName.Count);
-  var I := 0;
-  for Item in FByName.Values do
-  begin
-    Result[I] := ChangeFileExt(ExtractFileName(Item), '');
-    Inc(I);
+  var Names := TList<string>.Create;
+  try
+    for Item in FByName.Values do
+      if Item <> '' then
+        Names.Add(ChangeFileExt(ExtractFileName(Item), ''));
+    for var Pair in FDcus do
+      if not FByName.ContainsKey(Pair.Key) then
+        Names.Add(ChangeFileExt(ExtractFileName(Pair.Value), ''));
+    Result := Names.ToArray;
+  finally
+    Names.Free;
   end;
 end;
 
@@ -379,6 +517,11 @@ begin
     if AFile.StartsWith(Root, True) then
       Exit(True);
   Result := False;
+end;
+
+function TWorkspace.HasOverlay(const AFile: string): Boolean;
+begin
+  Result := FOverlays.ContainsKey(LowerCase(AFile));
 end;
 
 function TWorkspace.TextOf(const AFile: string): string;

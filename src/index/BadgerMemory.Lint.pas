@@ -31,7 +31,8 @@ function LintFile(AWorkspace: TWorkspace; const AFile: string; ARules: Boolean =
 implementation
 
 uses
-  System.StrUtils, BadgerMemory.Ast, BadgerMemory.Lexer, BadgerMemory.Preprocessor, BadgerMemory.Resolver;
+  System.StrUtils, BadgerMemory.Ast, BadgerMemory.Lexer, BadgerMemory.Preprocessor, BadgerMemory.Resolver,
+  BadgerMemory.Dfm, BadgerMemory.Forms;
 
 type
   TLinter = class
@@ -463,6 +464,52 @@ begin
   end;
 end;
 
+// Findings of a form file. Asked for the unit, they are placed at the class of the form.
+function LintForm(AWorkspace: TWorkspace; const AFile: string): TArray<TFinding>;
+var
+  Resolver: TResolver;
+  Analysis: TFormAnalysis;
+  Finding: TFinding;
+  Form: string;
+begin
+  Result := nil;
+  if IsFormFile(AFile) then
+    Form := AFile
+  else
+    Form := FormFileOf(AFile);
+  if Form = '' then
+    Exit;
+  Resolver := TResolver.Create(AWorkspace);
+  try
+    Analysis := AnalyzeForm(AWorkspace, Resolver, Form);
+    for var Item in Analysis.Problems do
+    begin
+      Finding.FileName := AFile;
+      Finding.Line := Item.Line;
+      Finding.Col := Item.Col;
+      Finding.Len := Item.Len;
+      if Item.Warning then
+        Finding.Severity := svWarning
+      else
+        Finding.Severity := svError;
+      Finding.Rule := 'form';
+      Finding.Message := Item.Message;
+      if Form <> AFile then
+      begin
+        if Analysis.ClassSymbol = nil then
+          Continue;
+        Finding.Line := Analysis.ClassSymbol.Line;
+        Finding.Col := Analysis.ClassSymbol.Col;
+        Finding.Len := Length(Analysis.ClassSymbol.Name);
+        Finding.Message := Format('%s(%d): %s', [ExtractFileName(Form), Item.Line, Item.Message]);
+      end;
+      Result := Result + [Finding];
+    end;
+  finally
+    Resolver.Free;
+  end;
+end;
+
 function LintFile(AWorkspace: TWorkspace; const AFile: string; ARules: Boolean): TArray<TFinding>;
 var
   Model: TUnitModel;
@@ -473,6 +520,8 @@ var
   Finding: TFinding;
 begin
   Result := nil;
+  if IsFormFile(AFile) then
+    Exit(LintForm(AWorkspace, AFile));
   Model := AWorkspace.ModelWithTree(AFile);
   if Model = nil then
     Exit;
@@ -496,6 +545,7 @@ begin
     end;
     if ARules then
     begin
+      Findings.AddRange(LintForm(AWorkspace, AFile));
       Resolver.Walk(Model,
         procedure(const AOccurrence: TOccurrence)
         begin

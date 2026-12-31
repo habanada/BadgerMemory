@@ -53,6 +53,11 @@
         <DCCReference Include="..\src\lang\BadgerMemory.Parser.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Files.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Model.pas"/>
+        <DCCReference Include="..\src\index\BadgerMemory.Xml.pas"/>
+        <DCCReference Include="..\src\index\BadgerMemory.Project.pas"/>
+        <DCCReference Include="..\src\index\BadgerMemory.Dfm.pas"/>
+        <DCCReference Include="..\src\index\BadgerMemory.Forms.pas"/>
+        <DCCReference Include="..\src\index\BadgerMemory.Dcu.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Workspace.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Resolver.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Features.pas"/>

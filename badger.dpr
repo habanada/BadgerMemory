@@ -14,7 +14,12 @@ uses
   BadgerMemory.Ast in 'src\lang\BadgerMemory.Ast.pas',
   BadgerMemory.Parser in 'src\lang\BadgerMemory.Parser.pas',
   BadgerMemory.Files in 'src\index\BadgerMemory.Files.pas',
+  BadgerMemory.Xml in 'src\index\BadgerMemory.Xml.pas',
+  BadgerMemory.Project in 'src\index\BadgerMemory.Project.pas',
   BadgerMemory.Model in 'src\index\BadgerMemory.Model.pas',
+  BadgerMemory.Dfm in 'src\index\BadgerMemory.Dfm.pas',
+  BadgerMemory.Forms in 'src\index\BadgerMemory.Forms.pas',
+  BadgerMemory.Dcu in 'src\index\BadgerMemory.Dcu.pas',
   BadgerMemory.Workspace in 'src\index\BadgerMemory.Workspace.pas',
   BadgerMemory.Resolver in 'src\index\BadgerMemory.Resolver.pas',
   BadgerMemory.Features in 'src\index\BadgerMemory.Features.pas',
@@ -41,6 +46,7 @@ const
     '  badger outline <file|unit>     declarations of a file'#10 +
     '  badger at <file:line:column>   what a name stands for'#10 +
     '  badger lint [<path>]           syntax errors and common mistakes'#10 +
+    '  badger settings                project settings that are applied'#10 +
     'Memory'#10 +
     '  badger index [<folder>]        create or update the index'#10 +
     '  badger note|decision|rule <text> [--target <name|file>]'#10 +
@@ -55,12 +61,15 @@ const
     'Parser'#10 +
     '  badger parse <path>            syntax errors of a tree and timing'#10 +
     '  badger coverage <folder>       share of names the resolver finds'#10 +
+    '  badger dcu <file|folder>       interface of compiled units, needs dcu32int.exe'#10 +
     ''#10 +
     'Options: --root <folder>  --db <file>  --max <lines>  --depth <n>  --fpc'#10 +
+    '         --platform <name>  --config <name>  --project <file.dproj>'#10 +
     'Exit code: 0 ok, 1 nothing found, 2 wrong call or error.';
 
 var
   Command, Argument, Second, Root, Database, Target: string;
+  Platform, Config, Project: string;
   MaxLines: Integer = 200;
   Depth: Integer = 3;
   Fpc: Boolean;
@@ -93,6 +102,12 @@ begin
       Depth := StrToInt(Following)
     else if Value = '--target' then
       Target := Following
+    else if Value = '--platform' then
+      Platform := Following
+    else if Value = '--config' then
+      Config := Following
+    else if Value = '--project' then
+      Project := Following
     else if Value = '--fpc' then
       Fpc := True
     else if Command = '' then
@@ -136,7 +151,7 @@ var
   Found: Boolean;
   Added, Fixed: Integer;
 begin
-  Session := TSession.Create(Root, Database, Fpc);
+  Session := TSession.Create(Root, Database, Fpc, Platform, Config, Project);
   try
     Session.MaxLines := MaxLines;
     Found := True;
@@ -147,6 +162,8 @@ begin
       Found := Session.Notes(Argument, '', Text)
     else if Command = 'history' then
       Found := Session.History(Argument, Text)
+    else if Command = 'settings' then
+      Found := Session.Settings(Text)
     else if Command = 'lint' then
       Found := Session.Lint(Argument, Text)
     else
@@ -201,6 +218,35 @@ begin
   end;
 end;
 
+// Writes the cached interface of each compiled unit and names the file.
+procedure DcuCommand(const APath: string);
+var
+  Files: TArray<string>;
+  Item, Source: string;
+  Missing: Integer;
+begin
+  if DefaultDcuTool = '' then
+    raise EArgumentException.Create('dcu32int.exe not found beside this program or in BADGER_DCU_TOOL');
+  if TDirectory.Exists(APath) then
+    Files := TDirectory.GetFiles(APath, '*.dcu')
+  else
+    Files := [TPath.GetFullPath(APath)];
+  Missing := 0;
+  for Item in Files do
+  begin
+    Source := DcuInterface(DefaultDcuTool, Item);
+    if Source = '' then
+    begin
+      Inc(Missing);
+      Writeln('not readable: ', Item);
+    end
+    else
+      Writeln(Source);
+  end;
+  if Missing > 0 then
+    ExitCode := 1;
+end;
+
 procedure Run;
 var
   Options: TParseOptions;
@@ -225,6 +271,12 @@ begin
     Write(CoverageReport(Argument, 40));
     Exit;
   end;
+  if Command = 'dcu' then
+  begin
+    Need(Argument);
+    DcuCommand(Argument);
+    Exit;
+  end;
   if (Command = 'index') and (Argument <> '') then
     Root := Argument;
   if Root = '' then
@@ -232,7 +284,7 @@ begin
   if Command = 'lsp' then
     ExitCode := RunLanguageServer
   else if Command = 'mcp' then
-    ExitCode := RunMcpServer(Root, Database, Fpc)
+    ExitCode := RunMcpServer(Root, Database, Fpc, Platform, Config, Project)
   else
   begin
     if not TDirectory.Exists(Root) then

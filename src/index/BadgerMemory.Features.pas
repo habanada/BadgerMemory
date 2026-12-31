@@ -75,6 +75,7 @@ type
     function DocumentationOf(ASymbol: TSymbol): string;
     function OccurrenceAt(const AFile: string; ALine, ACol: Integer; out AOccurrence: TOccurrence): Boolean;
     function CandidateFiles(const AName: string): TArray<string>;
+    function FormsNaming(const AName: string; ABinary: Boolean): TArray<string>;
     function ReferencesTo(const ATarget: TSymbolInfo; AOnlyFile: Boolean): TArray<TReference>;
     function ModelSymbol(const AInfo: TSymbolInfo): TSymbol;
   public
@@ -115,7 +116,7 @@ function IsValidIdentifier(const AName: string): Boolean;
 implementation
 
 uses
-  System.StrUtils, System.Character, BadgerMemory.Ast, BadgerMemory.Parser, BadgerMemory.Preprocessor;
+  System.StrUtils, System.Character, BadgerMemory.Ast, BadgerMemory.Parser, BadgerMemory.Preprocessor, BadgerMemory.Dfm, BadgerMemory.Forms;
 
 const
   Keywords: array[0..63] of string = ('and', 'array', 'as', 'asm', 'begin', 'case', 'class', 'const', 'constructor',
@@ -169,7 +170,16 @@ var
   Key: string;
 begin
   Result := nil;
-  Model := FWorkspace.ModelWithTree(AFile);
+  // The names of a form file belong to the unit beside it.
+  if IsFormFile(AFile) then
+  begin
+    var UnitFile := UnitFileOfForm(AFile);
+    if UnitFile = '' then
+      Exit;
+    Model := FWorkspace.ModelOfFile(UnitFile);
+  end
+  else
+    Model := FWorkspace.ModelWithTree(AFile);
   if Model = nil then
     Exit;
   Key := LowerCase(AFile);
@@ -183,11 +193,14 @@ begin
   try
     Entry.Resolver := NewResolver;
     Entry.Model := Model;
-    Entry.Resolver.Walk(Model,
-      procedure(const AItem: TOccurrence)
-      begin
-        Entry.Items.Add(AItem);
-      end);
+    if IsFormFile(AFile) then
+      Entry.Items.AddRange(AnalyzeForm(FWorkspace, Entry.Resolver, AFile).Names)
+    else
+      Entry.Resolver.Walk(Model,
+        procedure(const AItem: TOccurrence)
+        begin
+          Entry.Items.Add(AItem);
+        end);
     Entry.Generation := FWorkspace.Generation;
     FWalks.Add(Key, Entry);
   except
@@ -393,6 +406,33 @@ begin
   end;
 end;
 
+// Form files of the project that hold the name; with ABinary only those in the binary format.
+function TFeatures.FormsNaming(const AName: string; ABinary: Boolean): TArray<string>;
+var
+  Form, Text: string;
+  Binary: Boolean;
+begin
+  Result := nil;
+  for var Item in FWorkspace.RootFiles do
+  begin
+    Form := FormFileOf(Item);
+    if Form = '' then
+      Continue;
+    try
+      Binary := False;
+      if FWorkspace.HasOverlay(Form) then
+        Text := FWorkspace.TextOf(Form)
+      else
+        Text := ReadFormText(Form, Binary);
+    except
+      on E: EStreamError do
+        Continue;
+    end;
+    if (Binary or not ABinary) and ContainsText(Text, AName) then
+      Result := Result + [Form];
+  end;
+end;
+
 function TFeatures.ReferencesTo(const ATarget: TSymbolInfo; AOnlyFile: Boolean): TArray<TReference>;
 var
   Files: TArray<string>;
@@ -402,11 +442,13 @@ var
   List: TList<TReference>;
   Seen: TDictionary<string, Boolean>;
   Take: TOccurrenceProc;
+  FormFile: string;
 begin
+  FormFile := '';
   if AOnlyFile or ATarget.IsLocal then
     Files := [ATarget.Declaration.FileName]
   else
-    Files := CandidateFiles(ATarget.Name);
+    Files := CandidateFiles(ATarget.Name) + FormsNaming(ATarget.Name, False);
   List := TList<TReference>.Create;
   Seen := TDictionary<string, Boolean>.Create;
   Resolver := NewResolver;
@@ -420,7 +462,10 @@ begin
       if not SameText(AItem.Symbol.Name, ATarget.Name) or (TResolver.KeyOf(AItem.Symbol) <> ATarget.Key) then
         Exit;
       Found := Default(TReference);
-      Found.Location.FileName := Model.FileOf(AItem.FileIndex);
+      if FormFile <> '' then
+        Found.Location.FileName := FormFile
+      else
+        Found.Location.FileName := Model.FileOf(AItem.FileIndex);
       Found.Location.Line := AItem.Line;
       Found.Location.Col := AItem.Col;
       Found.Location.Len := AItem.Len;
@@ -442,6 +487,16 @@ begin
     end;
     for Path in Files do
     begin
+      FormFile := '';
+      if IsFormFile(Path) then
+      begin
+        FormFile := Path;
+        var Names := Occurrences(Path);
+        if Names <> nil then
+          for var Item in Names do
+            Take(Item);
+        Continue;
+      end;
       Model := FWorkspace.ModelWithTree(Path);
       if Model = nil then
         Continue;
@@ -534,6 +589,13 @@ begin
   if not Inside then
     raise EArgumentException.CreateFmt('%s is declared outside of the project, in %s', [Target.Name,
       Target.Declaration.FileName]);
+  if not Target.IsLocal then
+  begin
+    var Binary := FormsNaming(Target.Name, True);
+    if Binary <> nil then
+      raise EArgumentException.CreateFmt('%s holds the name in the binary format; save it as text first',
+        [Binary[0]]);
+  end;
   List := TList<TLocation>.Create;
   Seen := TDictionary<string, Boolean>.Create;
   try
@@ -1014,6 +1076,8 @@ var
   end;
 
 begin
+  if IsFormFile(AFile) then
+    Exit(nil);
   Result := nil;
   Text := FWorkspace.TextOf(AFile);
   Typed := Typing(Text, ALine, ACol);
@@ -1105,6 +1169,8 @@ var
   Expression: TParseResult;
   Parameters: TArray<string>;
 begin
+  if IsFormFile(AFile) then
+    Exit(False);
   Result := False;
   AHelp := Default(TSignatureHelp);
   Text := FWorkspace.TextOf(AFile);
@@ -1173,6 +1239,8 @@ var
 var
   Symbol: TSymbol;
 begin
+  if IsFormFile(AFile) then
+    Exit(nil);
   Result := nil;
   Model := FWorkspace.ModelOfFile(AFile);
   if Model = nil then

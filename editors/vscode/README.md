@@ -4,6 +4,9 @@ Delphi and FreePascal support through the language server `badger lsp`: definiti
 implementation, references, completion, signature help, hover, rename, outline, workspace symbols, semantic
 colouring, call and type hierarchy, syntax errors while typing and rule findings on open and save.
 
+Form files (`.dfm`, `.fmx`, `.lfm`) take part: definition, hover, references and rename work from a form and reach
+into it, and missing event handlers are reported.
+
 Identifiers are coloured by what they stand for; keywords, strings, comments and directives by the grammar of
 the extension. Another installed Pascal grammar can take its place.
 
@@ -17,11 +20,22 @@ npm run package
 code --install-extension badgermemory-win32-x64-1.0.0.vsix
 ```
 
-The package contains `badger.exe`; the setting `badger.serverPath` selects another one.
+The package contains `badger.exe`; the setting `badger.serverPath` selects another one. If `bin\dcu32int.exe` exists
+when the package is built, it is included (DCU32INT by Alexei Hmelnov, `DCU32INT-LICENSE.txt`), and units without
+sources are read without any setting.
+
+## Compiler messages
+
+With the Delphi IDE running and BadgerPilot installed, the
+extension shows the errors, warnings and hints of the compiler. It compiles the project that contains a file after
+saving it, or only on the command "BadgerMemory: Compile Project in Delphi IDE". The command offers to add the
+project to the project group of the IDE if it is not open there.
 
 ## Settings
 
-`badger.platform`, `badger.defines`, `badger.libraryPaths`, `badger.freePascal`, `badger.serverPath`.
+`badger.platform`, `badger.configuration`, `badger.project`, `badger.defines`, `badger.libraryPaths`,
+`badger.freePascal`, `badger.serverPath`, `badger.dcuTool` (only for another reader of compiled units), `badger.compile` (`onSave` or
+`manual`), `badger.badgerPilotPath`.
 The command "BadgerMemory: Restart Language Server" reads the project again.
 
 ## Test
@@ -31,3 +45,6 @@ The command "BadgerMemory: Restart Language Server" reads the project again.
 ```
 node test\run.js <folder for profile and results>
 ```
+
+With the environment variable `BADGER_COMPILE_FOLDER` set to a folder that holds a project `Broken.dproj` with a
+unit `Shapes.pas` containing compile errors, open in the IDE, the compiler messages are tested too.

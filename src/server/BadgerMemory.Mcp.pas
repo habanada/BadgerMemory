@@ -8,7 +8,8 @@ unit BadgerMemory.Mcp;
 interface
 
 // Serves until the input ends.
-function RunMcpServer(const ARoot, ADatabase: string; AFpc: Boolean): Integer;
+function RunMcpServer(const ARoot, ADatabase: string; AFpc: Boolean; const APlatform, AConfig,
+  AProject: string): Integer;
 
 implementation
 
@@ -162,7 +163,8 @@ begin
     Result := 'nothing found';
 end;
 
-function RunMcpServer(const ARoot, ADatabase: string; AFpc: Boolean): Integer;
+function RunMcpServer(const ARoot, ADatabase: string; AFpc: Boolean; const APlatform, AConfig,
+  AProject: string): Integer;
 var
   Stdio: TStdio;
   Session: TSession;
@@ -229,7 +231,7 @@ begin
             var Failed := False;
             try
               if Session = nil then
-                Session := TSession.Create(ARoot, ADatabase, AFpc);
+                Session := TSession.Create(ARoot, ADatabase, AFpc, APlatform, AConfig, AProject);
               // New and deleted files; changed ones are read again when they are needed.
               Session.Workspace.Refresh;
               Text := CallTool(Session, JsonString(Params, 'name'), JsonObject(Params, 'arguments'));

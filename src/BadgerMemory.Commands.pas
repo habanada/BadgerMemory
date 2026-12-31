@@ -28,11 +28,14 @@ type
     function Targets(const AName: string): TArray<TSymbolInfo>;
     function LineOf(const AFile: string; ALine: Integer): string;
   public
-    constructor Create(const ARoot, ADatabase: string; AFpc: Boolean = False);
+    constructor Create(const ARoot, ADatabase: string; AFpc: Boolean = False; const APlatform: string = '';
+      const AConfig: string = ''; const AProject: string = '');
     destructor Destroy; override;
 
     // Each command returns False if nothing has that name.
     function Index(out AText: string): Boolean;
+    // The settings that were read from the project files and the IDE.
+    function Settings(out AText: string): Boolean;
     function Context(const AName: string; out AText: string): Boolean;
     function Find(const AText_: string; ALimit: Integer; out AText: string): Boolean;
     function References(const AName: string; out AText: string): Boolean;
@@ -63,13 +66,13 @@ uses
 const
   MaxTargets = 5;
 
-constructor TSession.Create(const ARoot, ADatabase: string; AFpc: Boolean);
+constructor TSession.Create(const ARoot, ADatabase: string; AFpc: Boolean; const APlatform, AConfig, AProject: string);
 begin
   inherited Create;
   FRoot := ExcludeTrailingPathDelimiter(TPath.GetFullPath(ARoot));
   FDatabase := ADatabase;
   FMaxLines := 200;
-  FWorkspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FRoot, AFpc));
+  FWorkspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FRoot, AFpc, APlatform, AConfig, AProject));
   FFeatures := TFeatures.Create(FWorkspace);
 end;
 
@@ -96,12 +99,53 @@ begin
     Result := AFile;
 end;
 
+function TSession.Settings(out AText: string): Boolean;
+var
+  Output: TStringBuilder;
+  Values: TWorkspaceSettings;
+
+  procedure List(const ATitle: string; const AItems: TArray<string>);
+  var
+    Item: string;
+  begin
+    if AItems = nil then
+      Exit;
+    Output.AppendFormat('%s (%d)', [ATitle, Length(AItems)]).Append(#10);
+    for Item in AItems do
+      Output.Append('  ').Append(Relative(Item)).Append(#10);
+  end;
+
+begin
+  Values := FWorkspace.Settings;
+  Output := TStringBuilder.Create;
+  try
+    Output.AppendFormat('platform %s, configuration %s, %s', [Values.Platform, Values.Config,
+      IfThen(Values.Fpc, 'FreePascal', 'Delphi')]).Append(#10);
+    List('project files', Values.Projects);
+    List('defines', Values.Defines);
+    List('scope names', Values.Namespaces);
+    List('unit aliases', Values.Aliases);
+    List('project search paths', Values.SearchPaths);
+    List('IDE library path', Values.IdePaths);
+    List('IDE browsing path', Values.BrowsingPaths);
+    List('library sources', Values.Libraries);
+    Output.Append('decompiler for units without source: ').Append(IfThen(Values.DcuTool = '', 'none',
+      Values.DcuTool)).Append(#10);
+    AText := Output.ToString;
+  finally
+    Output.Free;
+  end;
+  Result := True;
+end;
+
 function TSession.FullPath(const AFile: string): string;
 begin
   if TPath.IsPathRooted(AFile) then
-    Result := TPath.GetFullPath(AFile)
-  else
-    Result := TPath.GetFullPath(TPath.Combine(FRoot, AFile));
+    Exit(TPath.GetFullPath(AFile));
+  Result := TPath.GetFullPath(TPath.Combine(FRoot, AFile));
+  // A path as typed in the current folder.
+  if not TFile.Exists(Result) and TFile.Exists(AFile) then
+    Result := TPath.GetFullPath(AFile);
 end;
 
 function TSession.Place(const ALocation: TLocation): string;

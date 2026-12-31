@@ -15,7 +15,8 @@
   "main": "./extension.js",
   "activationEvents": [
     "onLanguage:pascal",
-    "onLanguage:objectpascal"
+    "onLanguage:objectpascal",
+    "workspaceContains:**/*.{dpr,dproj,lpr}"
   ],
   "contributes": {
     "languages": [
@@ -48,6 +49,11 @@
         "command": "badger.restart",
         "title": "Restart Language Server",
         "category": "BadgerMemory"
+      },
+      {
+        "command": "badger.compile",
+        "title": "Compile Project in Delphi IDE",
+        "category": "BadgerMemory"
       }
     ],
     "configuration": {
@@ -62,11 +68,12 @@
         "badger.platform": {
           "type": "string",
           "enum": [
+            "",
             "Win64",
             "Win32"
           ],
-          "default": "Win64",
-          "description": "Platform for which conditional compilation is evaluated."
+          "default": "",
+          "description": "Platform for which conditional compilation is evaluated. Empty: the platform the project has active."
         },
         "badger.defines": {
           "type": "array",
@@ -88,6 +95,41 @@
           "type": "boolean",
           "default": false,
           "description": "Read the project as FreePascal even without Lazarus project files."
+        },
+        "badger.configuration": {
+          "type": "string",
+          "default": "",
+          "description": "Build configuration whose settings are used, for example Debug or Release. Empty: the one the project has active."
+        },
+        "badger.project": {
+          "type": "string",
+          "default": "",
+          "description": "Project file whose settings are used, relative to the workspace folder. Empty: all project files."
+        },
+        "badger.compile": {
+          "type": "string",
+          "enum": [
+            "onSave",
+            "manual"
+          ],
+          "default": "onSave",
+          "enumDescriptions": [
+            "Compile after saving, if the project is open in a running Delphi IDE.",
+            "Compile on command only."
+          ],
+          "description": "When the Delphi IDE compiles the project to show its errors and warnings. Needs BadgerPilot."
+        },
+        "badger.badgerPilotPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Folder of BadgerPilot. Empty: the folder recorded by its installer."
+        },
+        "badger.dcuTool": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Full path of dcu32int.exe, which shows units that exist as .dcu files only. Empty: the program beside badger.exe, if any."
         }
       }
     }

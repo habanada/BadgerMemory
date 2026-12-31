@@ -37,6 +37,8 @@ badger dependencies NativePE.Loader
 badger outline NativePE.Loader
 badger at src\Main.pas:120:14           what the name at a position stands for
 badger lint [<file or folder>]
+badger settings                         project settings that are applied
+badger dcu <file or folder>             interface of compiled units
 
 badger index [<folder>]
 badger rule "No exceptions across the DLL boundary"
@@ -48,7 +50,8 @@ badger history E2003
 badger solved <number> "Added the unit to the uses clause"
 ```
 
-Options: `--root <folder>`, `--db <file>`, `--max <lines per block>`, `--depth <n>`, `--fpc`.
+Options: `--root <folder>`, `--db <file>`, `--max <lines per block>`, `--depth <n>`, `--fpc`,
+`--platform <Win32|Win64>`, `--config <name>`, `--project <file.dproj>`.
 Exit code: 0 ok, 1 nothing found, 2 wrong call or error.
 
 ## Language server
@@ -66,9 +69,10 @@ there is an extension in [editors/vscode](editors/vscode/README.md); other edito
 | Editing | completion, signature help, hover with XML documentation, rename with prepare |
 | Structure | document symbols, workspace symbols, folding ranges, semantic tokens |
 | Hierarchies | call hierarchy, type hierarchy |
-| Diagnostics | syntax errors while typing; rule findings on open and save |
+| Diagnostics | syntax errors while typing; rule findings on open and save; form findings |
 
-Optional `initializationOptions`: `defines`, `libraryPaths`, `platform` (`Win32` or `Win64`), `fpc`.
+Optional `initializationOptions`: `defines`, `libraryPaths`, `platform` (`Win32` or `Win64`), `configuration`,
+`project`, `dcuTool`, `fpc`. The settings are read again when a project file changes.
 
 ## MCP server
 
@@ -90,10 +94,36 @@ Tools: `context`, `find`, `references`, `callers`, `callees`, `impact`, `hierarc
 
 - Sources: all `.pas`, `.dpr`, `.dpk` (with `--fpc` or an `.lpi`/`.lpr`/`.lpk` in the folder also `.pp`, `.lpr`)
   below the project folder. Folders starting with a dot, `__history`, `__recovery` and `_dev` are skipped.
-- Defines, search paths and unit scope names come from the `.dproj` files of the project.
-- The sources of the installed Delphi (or of an installed FreePascal) resolve the run-time library.
-- Conditional compilation is evaluated for one platform, Win64 unless chosen otherwise.
+- Defines, search paths, include paths, unit scope names and unit aliases come from the `.dproj` files of the
+  project (or from `.lpi` and `.lpk`), evaluated for one configuration and platform including option sets and
+  `$(...)` variables. Without a choice, the configuration and platform that the projects have active apply.
+  `badger settings` shows the result.
+- The library path of the installed Delphi IDE and the sources of the installed Delphi (or of an installed
+  FreePascal) resolve the run-time library and installed components.
 - The index in `<project>\.badger\index.db` follows changed, new and deleted files.
+
+## Compiled units without sources
+
+A unit that is only present as `.dcu`, such as FireDAC or DUnitX in the Community Edition, is read through
+`dcu32int.exe`, a build of DCU32INT (Alexei Hmelnov, zlib license) that handles the DCU format of the installed
+compiler. It is not part of this repository. BadgerMemory looks for it beside `badger.exe`, in the environment
+variable `BADGER_DCU_TOOL` and in the option `dcuTool`. The interface is reconstructed from the decompiler output
+and cached in `%LOCALAPPDATA%\BadgerMemory\dcu`. Source files always take precedence.
+
+This path is experimental: of the 1717 units of the Delphi 13 Win64 library, 1714 are converted and 1670 of those
+parse without a message. Declarations can be missing, and there is no documentation and no implementation.
+
+## Forms
+
+The form files of a unit (`.dfm`, `.fmx`, `.lfm`, as text or binary) are read together with it:
+
+- Component names, class names, properties, component references and event handlers in a form lead to their
+  declarations.
+- References of a method, field or class include the places in forms, and a rename changes them.
+- A handler that a form names and its class does not declare is reported as an error at the form and at the class;
+  a handler that is not published is reported as a warning.
+
+A binary form is checked, but names that occur in one cannot be renamed until it is saved as text.
 
 ## Language coverage
 
@@ -110,8 +140,8 @@ Measured with `badger parse`:
 
 `badger coverage <folder>` reports the share of identifiers that lead to a declaration. It counts every identifier
 of the active source. On application projects of some hundred files it is 99.8 to 99.9 percent. What remains is
-mostly members of variants, compiler constructs without a declaration and libraries whose sources are not
-installed (the Community Edition has none of FireDAC and DUnitX).
+mostly members of variants, compiler constructs without a declaration and declarations that compiled units do
+not reveal.
 
 ## Rules of `badger lint`
 
@@ -122,11 +152,11 @@ An `except` block that holds a comment counts as intended.
 
 ## Limits
 
-- BadgerMemory is not a compiler: type errors and undeclared identifiers are not reported as diagnostics.
+- BadgerMemory is not a compiler: type errors and undeclared identifiers are not reported as diagnostics. The
+  VS Code extension can show the messages of the Delphi compiler instead.
 - Overloads are chosen by the number and the basic types of the arguments, not by every rule of the compiler.
-- A library without sources cannot be read; names that lead into it stay unresolved.
-- Names in inline assembler and in form files (`.dfm`, `.lfm`) are not resolved; a rename does not change form
-  files.
+- A library without sources needs `dcu32int.exe`; without it, names that lead into it stay unresolved.
+- Names in inline assembler are not resolved.
 - References to a common name search every file that contains it and take a few seconds in a large project.
 
 ## License

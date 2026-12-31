@@ -13,9 +13,9 @@ function RunLanguageServer: Integer;
 implementation
 
 uses
-  System.SysUtils, System.Classes, System.JSON, System.IOUtils, System.Generics.Collections, System.NetEncoding,
+  System.SysUtils, System.Classes, System.JSON, System.IOUtils, System.Generics.Collections, System.NetEncoding, System.StrUtils,
   BadgerMemory.Stdio, BadgerMemory.Workspace, BadgerMemory.Features, BadgerMemory.Lint, BadgerMemory.Model,
-  BadgerMemory.Resolver, BadgerMemory.Ast;
+  BadgerMemory.Resolver, BadgerMemory.Ast, BadgerMemory.Dfm;
 
 const
   TokenTypes: array[0..12] of string = ('namespace', 'type', 'class', 'interface', 'struct', 'enum', 'enumMember',
@@ -34,6 +34,8 @@ type
     FWorkspace: TWorkspace;
     FFeatures: TFeatures;
     FOpen: TDictionary<string, string>;    // lower case path -> uri of the client
+    FFolders: TArray<string>;              // workspace folders, the first one holds the project
+    FOptions: TJSONObject;                 // initialization options of the client
     FShutdown: Boolean;
     FExit: Boolean;
     procedure Send(AMessage: TJSONObject);
@@ -43,6 +45,8 @@ type
     procedure Notification(const AMethod: string; AParams: TJSONObject);
     function Initialize(AParams: TJSONObject): TJSONValue;
     procedure NeedWorkspace(const AFile: string);
+    // Reads the project settings again and keeps the texts of the open files.
+    procedure BuildWorkspace;
     // ARules also checks the rules, which takes a walk over the file.
     procedure Publish(const AFile: string; ARules: Boolean = True);
     function Uri(const AFile: string): string;
@@ -129,6 +133,7 @@ destructor TLanguageServer.Destroy;
 begin
   FFeatures.Free;
   FWorkspace.Free;
+  FOptions.Free;
   FOpen.Free;
   FStdio.Free;
   inherited;
@@ -251,6 +256,11 @@ begin
   end;
   if FWorkspace = nil then
     NeedWorkspace(PathOfUri(JsonString(JsonObject(AParams, 'textDocument'), 'uri')));
+  // A form file knows its names, but it is no Pascal source.
+  if IsFormFile(PathOfUri(JsonString(JsonObject(AParams, 'textDocument'), 'uri'))) and
+    MatchText(AMethod, ['textDocument/completion', 'textDocument/signatureHelp', 'textDocument/documentSymbol',
+    'textDocument/foldingRange', 'textDocument/semanticTokens/full']) then
+    Exit(TJSONNull.Create);
   if AMethod = 'textDocument/hover' then
     Result := Hover(AParams)
   else if AMethod = 'textDocument/definition' then
@@ -299,8 +309,7 @@ function TLanguageServer.Initialize(AParams: TJSONObject): TJSONValue;
 var
   Root, Name: string;
   Folders: TJSONArray;
-  Options, Capabilities, Sync, Provider, Legend, Answer, Info: TJSONObject;
-  Settings: TWorkspaceSettings;
+  Capabilities, Sync, Provider, Legend, Answer, Info: TJSONObject;
   Kinds: TJSONArray;
 
   function Strings(const AValues: array of string): TJSONArray;
@@ -321,22 +330,16 @@ begin
     Root := PathOfUri(JsonString(AParams, 'rootUri'));
   if Root = '' then
     Root := JsonString(AParams, 'rootPath');
-  Options := JsonObject(AParams, 'initializationOptions');
+  FreeAndNil(FOptions);
+  if JsonObject(AParams, 'initializationOptions') <> nil then
+    FOptions := JsonObject(AParams, 'initializationOptions').Clone as TJSONObject;
   if (Root <> '') and TDirectory.Exists(Root) then
   begin
-    Settings := TWorkspaceSettings.ForFolder(Root, JsonBool(Options, 'fpc'));
+    FFolders := [Root];
     if Folders <> nil then
       for var I := 1 to Folders.Count - 1 do
-        Settings.Roots := Settings.Roots + [PathOfUri(JsonString(Folders.Items[I] as TJSONObject, 'uri'))];
-    if JsonArray(Options, 'defines') <> nil then
-      for var Item in JsonArray(Options, 'defines') do
-        Settings.Defines := Settings.Defines + [Item.Value];
-    if JsonArray(Options, 'libraryPaths') <> nil then
-      for var Item in JsonArray(Options, 'libraryPaths') do
-        Settings.Libraries := Settings.Libraries + [Item.Value];
-    Settings.Win32 := SameText(JsonString(Options, 'platform'), 'Win32');
-    FWorkspace := TWorkspace.Create(Settings);
-    FFeatures := TFeatures.Create(FWorkspace);
+        FFolders := FFolders + [PathOfUri(JsonString(Folders.Items[I] as TJSONObject, 'uri'))];
+    BuildWorkspace;
   end;
 
   Capabilities := TJSONObject.Create;
@@ -377,6 +380,43 @@ begin
   Result := Answer;
 end;
 
+procedure TLanguageServer.BuildWorkspace;
+var
+  Settings: TWorkspaceSettings;
+  Texts: TDictionary<string, string>;
+  Pair: TPair<string, string>;
+  I: Integer;
+begin
+  Settings := TWorkspaceSettings.ForFolder(FFolders[0], JsonBool(FOptions, 'fpc'), JsonString(FOptions, 'platform'),
+    JsonString(FOptions, 'configuration'), JsonString(FOptions, 'project'));
+  for I := 1 to High(FFolders) do
+    Settings.Roots := Settings.Roots + [FFolders[I]];
+  if JsonArray(FOptions, 'defines') <> nil then
+    for var Item in JsonArray(FOptions, 'defines') do
+      Settings.Defines := Settings.Defines + [Item.Value];
+  if JsonArray(FOptions, 'libraryPaths') <> nil then
+    for var Item in JsonArray(FOptions, 'libraryPaths') do
+      Settings.Libraries := Settings.Libraries + [Item.Value];
+  if JsonString(FOptions, 'dcuTool') <> '' then
+    Settings.DcuTool := JsonString(FOptions, 'dcuTool');
+  Texts := TDictionary<string, string>.Create;
+  try
+    if FWorkspace <> nil then
+      for Pair in FOpen do
+        Texts.Add(PathOfUri(Pair.Value), FWorkspace.TextOf(PathOfUri(Pair.Value)));
+    FreeAndNil(FFeatures);
+    FreeAndNil(FWorkspace);
+    FWorkspace := TWorkspace.Create(Settings);
+    FFeatures := TFeatures.Create(FWorkspace);
+    for Pair in Texts do
+      FWorkspace.SetOverlay(Pair.Key, Pair.Value);
+    Writeln(ErrOutput, Format('project settings: %s %s, %d project files, defines %s', [Settings.Platform,
+      Settings.Config, Length(Settings.Projects), string.Join(';', Settings.Defines)]));
+  finally
+    Texts.Free;
+  end;
+end;
+
 // A client without a workspace folder: the folder of the first file is the project.
 procedure TLanguageServer.NeedWorkspace(const AFile: string);
 begin
@@ -384,8 +424,8 @@ begin
     Exit;
   if AFile = '' then
     raise ERequestError.CreateCode(-32002, 'no workspace');
-  FWorkspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(ExtractFileDir(AFile)));
-  FFeatures := TFeatures.Create(FWorkspace);
+  FFolders := [ExtractFileDir(AFile)];
+  BuildWorkspace;
 end;
 
 procedure TLanguageServer.Publish(const AFile: string; ARules: Boolean);
@@ -449,6 +489,9 @@ begin
     if (Changes <> nil) and (Changes.Count > 0) then
       FWorkspace.SetOverlay(Path, JsonString(Changes.Items[Changes.Count - 1] as TJSONObject, 'text'));
     Publish(Path, False);
+    // The findings of a form are also shown at its unit.
+    if IsFormFile(Path) then
+      Publish(UnitFileOfForm(Path));
   end
   else if AMethod = 'textDocument/didSave' then
     Publish(Path)
@@ -460,13 +503,26 @@ begin
   else if AMethod = 'workspace/didChangeWatchedFiles' then
   begin
     Changes := JsonArray(AParams, 'changes');
+    var Projects := False;
     if Changes <> nil then
       for var Item in Changes do
       begin
         var Changed := PathOfUri(JsonString(Item as TJSONObject, 'uri'));
-        if not FOpen.ContainsKey(LowerCase(Changed)) then
+        if MatchText(ExtractFileExt(Changed), ['.dproj', '.optset', '.lpi', '.lpk']) then
+          Projects := True
+        else if not FOpen.ContainsKey(LowerCase(Changed)) then
+        begin
           FWorkspace.Invalidate(Changed);
+          if IsFormFile(Changed) then
+            Publish(UnitFileOfForm(Changed));
+        end;
       end;
+    if Projects and (FFolders <> nil) then
+    begin
+      BuildWorkspace;
+      for var Other in FOpen.Values.ToArray do
+        Publish(PathOfUri(Other));
+    end;
   end;
   FWorkspace.Collect;
 end;

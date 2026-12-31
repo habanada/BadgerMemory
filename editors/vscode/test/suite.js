@@ -263,6 +263,90 @@ async function run() {
         }
     });
 
+    await test('a form leads to the code and is renamed with it', async () => {
+        const form = await open('Panel.dfm');
+        const panel = await open('Panel.pas');
+        const found = await execute('vscode.executeDefinitionProvider', form.uri, at(form, 'ApplyClick', 2));
+        assert.strictEqual(place(found[0]), lineOf(panel, 'procedure TPanelForm.ApplyClick'));
+        const type = await execute('vscode.executeDefinitionProvider', form.uri, at(form, 'TButton', 1));
+        assert.match(place(type[0]), /^Vcl\.StdCtrls\.pas:/);
+        const edit = await execute('vscode.executeDocumentRenameProvider', panel.uri,
+            at(panel, 'ApplyClick', 2), 'AcceptClick');
+        const files = edit.entries().map(([file, edits]) => `${path.basename(file.fsPath)}:${edits.length}`);
+        assert.deepStrictEqual([...files].sort(), ['Panel.dfm:1', 'Panel.pas:2']);
+    });
+
+    await test('a handler missing in the code is reported at the form', async () => {
+        const form = await open('Panel.dfm');
+        const panel = await open('Panel.pas');
+        assert.strictEqual(badger(form).length + badger(panel).length, 0);
+        const edit = new vscode.WorkspaceEdit();
+        const start = at(form, 'ApplyClick');
+        edit.replace(form.uri, new vscode.Range(start, start.translate(0, 'ApplyClick'.length)), 'GoneClick');
+        assert.ok(await vscode.workspace.applyEdit(edit));
+        const found = await until('finding in the form', () => badger(form).length && badger(form));
+        await until('finding at the class', () => badger(panel).some(d => d.code === 'form'));
+        await picture('form');
+        await vscode.window.showTextDocument(form, { preview: false });
+        await execute('workbench.action.files.revert');
+        await until('cleared findings', () => badger(form).length + badger(panel).length === 0);
+        return found[0].message;
+    });
+
+    await test('compiler messages are placed at the name they quote', async () => {
+        const { toDiagnostics, chooseProject } = require('../compiler');
+        const found = toDiagnostics({ projects: [{ diagnostics: [
+            { severity: 'error', tool: 'dcc64', file: 'C:\\x\\U.pas', line: 2, code: 'E2003', text: "Undeclared: 'Missing'" },
+            { severity: 'fatal', tool: 'dcc64', file: 'C:\\x\\P.dpr', line: 1, code: 'F2063', text: "Unit 'U.pas'" },
+            { severity: 'warning', tool: 'dcc64', file: 'C:\\x\\U.pas', line: 1, code: 'W1', text: 'no name' }
+        ] }] }, () => ['  begin  ', '  X := Missing + 1;']);
+        assert.strictEqual(found.size, 1, 'the repeated unit error is left out');
+        const [error, warning] = [...found.values()][0];
+        assert.deepStrictEqual([error.range.start.character, error.range.end.character], [7, 14]);
+        assert.deepStrictEqual([warning.range.start.character, warning.range.end.character], [2, 7]);
+        const file = path.join(folder, 'sub', 'U.pas');
+        const target = chooseProject([{ projects: [path.join(folder, '..', 'A.dproj'), path.join(folder, 'B.dproj')] }], file);
+        assert.strictEqual(path.basename(target.project), 'B.dproj', 'the nearest project folder wins');
+    });
+
+    // Needs a Delphi IDE with BadgerPilot that has Broken.dproj of this folder open.
+    const broken = process.env.BADGER_COMPILE_FOLDER;
+    if (broken) {
+        const file = vscode.Uri.file(path.join(broken, 'Shapes.pas'));
+        const original = fs.readFileSync(file.fsPath);
+        const compiled = () => vscode.languages.getDiagnostics(file).filter(item => /^dcc/.test(item.source));
+        const replace = async (document, text, other) => {
+            const edit = new vscode.WorkspaceEdit();
+            const start = document.positionAt(document.getText().indexOf(text));
+            edit.replace(file, new vscode.Range(start, start.translate(0, text.length)), other);
+            assert.ok(await vscode.workspace.applyEdit(edit));
+        };
+        try {
+            const document = await vscode.workspace.openTextDocument(file);
+            await vscode.window.showTextDocument(document, { preview: false });
+            await test('errors of the compiler are shown', async () => {
+                await execute('badger.compile');
+                const errors = await until('compiler errors', () => compiled().length >= 2 && compiled(), 60000);
+                const codes = errors.map(item => item.code).sort();
+                assert.ok(codes.includes('E2003') && codes.includes('E2010'), codes.join());
+                const unknown = errors.find(item => item.code === 'E2003');
+                assert.strictEqual(document.getText(unknown.range), 'NoSuchName');
+                return codes.join(' ');
+            });
+            await picture('compiler');
+            await test('saving compiles again and fixed errors disappear', async () => {
+                await replace(document, 'Text := ASide;', 'Text := \'x\';');
+                await replace(document, 'NoSuchName', 'ASide');
+                await document.save();
+                await until('errors gone', () => compiled().every(item => item.severity !== vscode.DiagnosticSeverity.Error)
+                    && compiled().length > 0, 60000);
+                return compiled().map(item => item.code).join(' ');
+            });
+        } finally {
+            fs.writeFileSync(file.fsPath, original);
+        }
+    }
+
     await test('the server restarts on command', async () => {
         await execute('badger.restart');
         const api = await extension.activate();

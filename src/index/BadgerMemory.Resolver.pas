@@ -107,6 +107,8 @@ type
     procedure Declaration(ANode: TNode);
     procedure TypeTree(ANode: TNode);
     procedure ParameterNames(ANode: TNode);
+    procedure Attribute(ANode: TNode);
+    procedure Attributes(ANode: TNode);
     procedure TypeName(ANode: TNode);
     procedure Routine(ANode: TNode);
     procedure Body(ANode: TNode);
@@ -142,6 +144,8 @@ type
     function Members(const AContext: TContext; AValue: TVal): TArray<TSymbol>;
     // Every name usable without qualification at the context.
     function Visible(const AContext: TContext): TArray<TSymbol>;
+    // The type a unit knows under a name, nil if unknown.
+    function TypeNamed(AModel: TUnitModel; const AName: string): TSymbol;
     // Base types of a type, nearest first.
     function Ancestors(AType: TSymbol): TArray<TSymbol>;
     // Text that identifies the declaration of a symbol across parses.
@@ -773,6 +777,16 @@ begin
   end;
 end;
 
+function TResolver.TypeNamed(AModel: TUnitModel; const AName: string): TSymbol;
+var
+  Context: TContext;
+begin
+  Context := Default(TContext);
+  Context.Model := AModel;
+  TypeOfExpression(Context, nil);
+  Result := LookupType(AName, AModel.UnitSymbol, -1);
+end;
+
 function TResolver.Ancestors(AType: TSymbol): TArray<TSymbol>;
 var
   Item: TSymbol;
@@ -1029,16 +1043,16 @@ begin
         begin
           for Helper in HelpersFor(Current, '') do
           begin
-            Result := Pick(Helper.MembersNamed(AName), AArguments, AArity);
+            var Helped := Pick(Helper.MembersNamed(AName), AArguments, AArity);
             // Helpers may inherit from helpers.
-            if (Result = nil) and (Helper.Ancestors <> nil) then
+            if (Helped = nil) and (Helper.Ancestors <> nil) then
             begin
               var Base := LookupType(Helper.Ancestors[0].Name, Helper, -1);
               if Base <> nil then
-                Result := Pick(Base.MembersNamed(AName), AArguments, AArity);
+                Helped := Pick(Base.MembersNamed(AName), AArguments, AArity);
             end;
-            if Result <> nil then
-              Exit;
+            if Helped <> nil then
+              Exit(Helped);
           end;
           List := Current.MembersNamed(AName);
           if List <> nil then
@@ -1272,6 +1286,23 @@ begin
     TypeTree(ANode[I]);
 end;
 
+// "[Test]" names the class TestAttribute, "[Ref]" and "[Weak]" are words of the compiler.
+procedure TResolver.Attribute(ANode: TNode);
+var
+  At, Found: TSymbol;
+begin
+  if (ANode.Name = '') or (Pos(':', ANode.Name) > 0) then
+    Exit;
+  At := FClass;
+  if At = nil then
+    At := FModel.UnitSymbol;
+  Found := LookupType(ANode.Name + 'Attribute', At, -1);
+  if Found = nil then
+    Found := LookupType(ANode.Name, At, -1);
+  if Found <> nil then
+    Report(ANode, Found, False, False);
+end;
+
 // Reports the names inside a type.
 // The parameter names of a procedural type or an indexed property: declared for the length of their list.
 procedure TResolver.ParameterNames(ANode: TNode);
@@ -1498,7 +1529,7 @@ begin
         end;
       nkBlock, nkAsmBlock:
         Statement(Child);
-      nkAttribute, nkExports:
+      nkExports:
         for J := 0 to Child.Count - 1 do
           Eval(Child[J]);
     end;
@@ -2344,6 +2375,23 @@ begin
   else
     Declarations(Root);
   end;
+  Attributes(Root);
+end;
+
+// Attributes stand before types and members alike, so they are collected from the whole tree.
+procedure TResolver.Attributes(ANode: TNode);
+var
+  I: Integer;
+begin
+  if ANode.Kind = nkAttribute then
+  begin
+    Attribute(ANode);
+    for I := 0 to ANode.Count - 1 do
+      Eval(ANode[I]);
+  end
+  else
+    for I := 0 to ANode.Count - 1 do
+      Attributes(ANode[I]);
 end;
 
 procedure TResolver.Walk(AModel: TUnitModel; const AVisit: TOccurrenceProc);

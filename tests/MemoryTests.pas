@@ -6,7 +6,8 @@ interface
 
 uses
   System.SysUtils, DUnitX.TestFramework, BadgerMemory.Ast, BadgerMemory.Parser, BadgerMemory.Preprocessor,
-  BadgerMemory.Workspace, BadgerMemory.Features, BadgerMemory.Lint, BadgerMemory.Commands;
+  BadgerMemory.Workspace, BadgerMemory.Features, BadgerMemory.Lint, BadgerMemory.Commands, BadgerMemory.Project,
+  BadgerMemory.Xml, BadgerMemory.Dcu;
 
 type
   [TestFixture]
@@ -157,6 +158,57 @@ type
     procedure NotesBecomeStale;
     [Test]
     procedure BuildLogsFillTheHistory;
+  end;
+
+  [TestFixture]
+  TSettingsTests = class(TProjectTests)
+  private
+    procedure WriteProject;
+    function Read(const AConfig, APlatform: string): TProjectInfo;
+  public
+    [Test]
+    procedure XmlWithCommentsEntitiesAndEmptyElements;
+    [Test]
+    procedure TheActiveConfigurationAndPlatformAreTheDefault;
+    [Test]
+    procedure ConditionsSelectTheSettings;
+    [Test]
+    procedure OptionSetsAreImported;
+    [Test]
+    procedure SearchPathsAreNotSearchedWithTheirSubfolders;
+    [Test]
+    procedure LazarusOptions;
+    [Test]
+    procedure DecompiledTextBecomesPascal;
+    [Test]
+    procedure AnOverloadSurvivesAHelperOfAnAncestor;
+    [Test]
+    procedure AttributesNameTheirClasses;
+  end;
+
+  [TestFixture]
+  TFormTests = class
+  private
+    FFolder: string;
+    FWorkspace: TWorkspace;
+    FFeatures: TFeatures;
+    function File_(const AName: string): string;
+    procedure Put(const AName: string; const ALines: array of string);
+    procedure Place(const AFile, AText: string; out ALine, ACol: Integer);
+    function Symbol(const AFile, AText: string): string;
+  public
+    [Setup]
+    procedure Setup;
+    [TearDown]
+    procedure TearDown;
+    [Test]
+    procedure NamesOfAFormLeadToTheirDeclarations;
+    [Test]
+    procedure ReferencesAndRenameIncludeTheForm;
+    [Test]
+    procedure MissingHandlersAreReported;
+    [Test]
+    procedure BinaryFormsAreReadButNotRenamed;
   end;
 
 implementation
@@ -328,6 +380,7 @@ end;
 
 procedure TProjectTests.Put(const AName: string; const ALines: array of string);
 begin
+  ForceDirectories(ExtractFilePath(File_(AName)));
   TFile.WriteAllText(File_(AName), Lines(ALines), TEncoding.UTF8);
 end;
 
@@ -846,7 +899,389 @@ begin
   Assert.Contains(Text, 'Added the unit');
 end;
 
+{ TSettingsTests }
+
+procedure TSettingsTests.WriteProject;
+begin
+  Put('App.dproj', [
+    '<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">',
+    '  <PropertyGroup>',
+    '    <Base>True</Base>',
+    '    <Config Condition="''$(Config)''==''''">Release</Config>',
+    '    <Platform Condition="''$(Platform)''==''''">Win64</Platform>',
+    '  </PropertyGroup>',
+    '  <PropertyGroup Condition="''$(Config)''==''Base'' or ''$(Base)''!=''''">',
+    '    <Base>true</Base>',
+    '  </PropertyGroup>',
+    '  <PropertyGroup Condition="(''$(Platform)''==''Win32'' and ''$(Base)''==''true'') or ''$(Base_Win32)''!=''''">',
+    '    <Base_Win32>true</Base_Win32>',
+    '  </PropertyGroup>',
+    '  <PropertyGroup Condition="''$(Config)''==''Debug'' or ''$(Cfg_1)''!=''''">',
+    '    <Cfg_1>true</Cfg_1>',
+    '  </PropertyGroup>',
+    '  <PropertyGroup Condition="''$(Config)''==''Release''">',
+    '    <Cfg_2>true</Cfg_2>',
+    '  </PropertyGroup>',
+    '  <PropertyGroup Condition="''$(Base)''!=''''">',
+    '    <DCC_Define>ALWAYS;$(DCC_Define)</DCC_Define>',
+    '    <DCC_UnitSearchPath>lib;missing;$(NOWHERE)\x;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>',
+    '    <DCC_UnitAlias>Old=New;$(DCC_UnitAlias)</DCC_UnitAlias>',
+    '  </PropertyGroup>',
+    '  <PropertyGroup Condition="''$(Base_Win32)''!=''''">',
+    '    <DCC_Define>NARROW;$(DCC_Define)</DCC_Define>',
+    '  </PropertyGroup>',
+    '  <PropertyGroup Condition="''$(Cfg_1)''!=''''">',
+    '    <DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>',
+    '  </PropertyGroup>',
+    '  <PropertyGroup Condition="''$(Cfg_2)''!=''''">',
+    '    <DCC_Define>RELEASE;$(DCC_Define)</DCC_Define>',
+    '  </PropertyGroup>',
+    '  <Import Project="shared.optset" Condition="''$(Base)''!='''' And Exists(''shared.optset'')"/>',
+    '  <ItemGroup>',
+    '    <DCCReference Include="other\Listed.pas"/>',
+    '  </ItemGroup>',
+    '</Project>']);
+  Put('shared.optset', ['<Project><PropertyGroup>',
+    '<DCC_Define>SHARED;$(DCC_Define)</DCC_Define>',
+    '</PropertyGroup></Project>']);
+  Put('lib\Direct.pas', ['unit Direct;', 'interface', 'implementation', 'end.']);
+  Put('lib\sub\Nested.pas', ['unit Nested;', 'interface', 'implementation', 'end.']);
+end;
+
+function TSettingsTests.Read(const AConfig, APlatform: string): TProjectInfo;
+begin
+  Result := ReadDelphiProject(File_('App.dproj'), AConfig, APlatform, Default(TIdeSettings));
+end;
+
+procedure TSettingsTests.XmlWithCommentsEntitiesAndEmptyElements;
+var
+  Root: TXmlElement;
+begin
+  Root := ParseXml('<?xml version="1.0"?><!-- <no/> --><a x="1 &amp; 2"><b/><c>&lt;d&gt;<![CDATA[<e>]]></c></a>');
+  try
+    Assert.AreEqual('a', Root.Name);
+    Assert.AreEqual('1 & 2', Root.Attribute('X'));
+    Assert.AreEqual(2, Integer(Root.Children.Count));
+    Assert.AreEqual('<d><e>', Root.Child('c').Text);
+  finally
+    Root.Free;
+  end;
+end;
+
+procedure TSettingsTests.TheActiveConfigurationAndPlatformAreTheDefault;
+var
+  Info: TProjectInfo;
+begin
+  WriteProject;
+  Info := Read('', '');
+  Assert.AreEqual('Release', Info.Config);
+  Assert.AreEqual('Win64', Info.Platform);
+  Assert.AreEqual('SHARED;RELEASE;ALWAYS', string.Join(';', Info.Defines));
+end;
+
+procedure TSettingsTests.ConditionsSelectTheSettings;
+var
+  Info: TProjectInfo;
+begin
+  WriteProject;
+  Info := Read('Debug', 'Win32');
+  Assert.AreEqual('SHARED;DEBUG;NARROW;ALWAYS', string.Join(';', Info.Defines));
+  Assert.AreEqual(1, Integer(Length(Info.SearchPaths)));
+  Assert.AreEqual(File_('lib'), Info.SearchPaths[0]);
+  Assert.AreEqual('Old=New', string.Join(';', Info.Aliases));
+  Assert.AreEqual(File_('other\Listed.pas'), Info.Files[0]);
+end;
+
+procedure TSettingsTests.OptionSetsAreImported;
+begin
+  WriteProject;
+  Assert.Contains(string.Join(';', Read('Debug', 'Win64').Defines), 'SHARED');
+end;
+
+procedure TSettingsTests.SearchPathsAreNotSearchedWithTheirSubfolders;
+var
+  Settings: TWorkspaceSettings;
+  Workspace: TWorkspace;
+begin
+  WriteProject;
+  Settings := Default(TWorkspaceSettings);
+  Settings.SearchPaths := Read('', '').SearchPaths;
+  Settings.Aliases := ['Older=Direct'];
+  Workspace := TWorkspace.Create(Settings);
+  try
+    Assert.AreEqual(File_('lib\Direct.pas'), Workspace.FileOfUnit('Direct'));
+    Assert.AreEqual(File_('lib\Direct.pas'), Workspace.FileOfUnit('Older'));
+    Assert.AreEqual('', Workspace.FileOfUnit('Nested'));
+  finally
+    Workspace.Free;
+  end;
+end;
+
+procedure TSettingsTests.LazarusOptions;
+var
+  Info: TProjectInfo;
+begin
+  Put('lib\Direct.pas', ['unit Direct;', 'interface', 'implementation', 'end.']);
+  Put('App.lpi', ['<CONFIG><CompilerOptions>',
+    '<SearchPaths><OtherUnitFiles Value="lib;$(ProjOutDir)"/></SearchPaths>',
+    '<Other><CustomOptions Value="-dFIRST -O2 -dSECOND"/></Other>',
+    '</CompilerOptions></CONFIG>']);
+  Info := ReadLazarusProject(File_('App.lpi'));
+  Assert.AreEqual('FIRST;SECOND', string.Join(';', Info.Defines));
+  Assert.AreEqual(File_('lib'), Info.SearchPaths[0]);
+end;
+
+procedure TSettingsTests.DecompiledTextBecomesPascal;
+var
+  Text: string;
+  Parsed: TParseResult;
+  Profile: TProfile;
+begin
+  Text := CleanDcuText(Lines([
+    'unit Sample;',
+    'interface',
+    'uses System;',
+    'type',
+    '  TTone = (Start, End, Center);',
+    '',
+    '  TCountHelper = class(TClassHelperBase)',
+    '  public',
+    '    function Twice (var Self: Integer): Integer; inline;',
+    '  end;',
+    '',
+    '  TBox = class(TObject)',
+    '  private',
+    '    FItems: {System.Generics.Collections}TList<T>;',
+    '  public',
+    '    class procedure Create@; static;',
+    '    constructor Create (Self: TBox; _Dv_: false..true; AOwner: TObject); virtual{@4};',
+    '    procedure Add (Self: TBox; ASize: Integer;',
+    '      _DC_ = 3);',
+    '    property Label:string read TList`1.TBox.GetLabel;',
+    '  end;',
+    '',
+    'var',
+    '  spec var TBox.FShared: Integer;',
+    '',
+    'procedure Sample;']));
+  Profile := TProfile.Create(dlDelphi);
+  try
+    Parsed := ParseSource(Text, 'Sample.pas', Profile);
+    try
+      Assert.AreEqual(0, Integer(Length(Parsed.Source.Diagnostics.ToArray)), Text);
+    finally
+      Parsed.Free;
+    end;
+  finally
+    Profile.Free;
+  end;
+  Assert.Contains(Text, 'record helper for Integer');
+  Assert.Contains(Text, 'procedure Add (ASize: Integer = 3);');
+  Assert.Contains(Text, 'class constructor Create;');
+  Assert.Contains(Text, '(Start, &End, Center)');
+end;
+
+procedure TSettingsTests.AnOverloadSurvivesAHelperOfAnAncestor;
+var
+  Workspace: TWorkspace;
+  Features: TFeatures;
+  Info: TSymbolInfo;
+  Line, Col: Integer;
+begin
+  Put('Base.pas', ['unit Base;', 'interface', 'type',
+    '  TCheck = class', '    class procedure Same(const A, B, C: string); overload;', '  end;',
+    '  THelp = class helper for TObject', '    procedure Unrelated;', '  end;',
+    'implementation', 'class procedure TCheck.Same(const A, B, C: string);', 'begin', 'end;',
+    'procedure THelp.Unrelated;', 'begin', 'end;', 'end.']);
+  Put('Use.pas', ['unit Use;', 'interface', 'uses Base;', 'implementation', 'procedure Run;', 'begin',
+    '  TCheck.Same(''a'', ''b'');', 'end;', 'end.']);
+  Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  Features := TFeatures.Create(Workspace);
+  try
+    Place('Use.pas', 'Same', Line, Col);
+    Assert.IsTrue(Features.SymbolAt(File_('Use.pas'), Line, Col, Info));
+    Assert.AreEqual('TCheck.Same', Info.Qualified);
+  finally
+    Features.Free;
+    Workspace.Free;
+  end;
+end;
+
+procedure TSettingsTests.AttributesNameTheirClasses;
+var
+  Workspace: TWorkspace;
+  Features: TFeatures;
+  Info: TSymbolInfo;
+  Line, Col: Integer;
+begin
+  Put('Marks.pas', ['unit Marks;', 'interface', 'type',
+    '  MarkAttribute = class(TCustomAttribute) end;',
+    '  [Mark]', '  TItem = class', '    [Mark] FValue: Integer;', '  end;', 'implementation', 'end.']);
+  Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  Features := TFeatures.Create(Workspace);
+  try
+    Place('Marks.pas', '[Mark]', Line, Col, 1);
+    Assert.IsTrue(Features.SymbolAt(File_('Marks.pas'), Line, Col, Info), 'attribute of a type');
+    Assert.AreEqual('MarkAttribute', Info.Name);
+    Assert.IsTrue(Features.SymbolAt(File_('Marks.pas'), Line + 2, 6, Info), 'attribute of a field');
+    Assert.AreEqual('MarkAttribute', Info.Name);
+  finally
+    Features.Free;
+    Workspace.Free;
+  end;
+end;
+
+function TFormTests.File_(const AName: string): string;
+begin
+  Result := FFolder + '\' + AName;
+end;
+
+procedure TFormTests.Put(const AName: string; const ALines: array of string);
+begin
+  TFile.WriteAllText(File_(AName), Lines(ALines), TEncoding.UTF8);
+end;
+
+procedure TFormTests.Place(const AFile, AText: string; out ALine, ACol: Integer);
+var
+  All: TArray<string>;
+  I: Integer;
+begin
+  All := TFile.ReadAllLines(File_(AFile));
+  for I := 0 to High(All) do
+    if All[I].Contains(AText) then
+    begin
+      ALine := I + 1;
+      ACol := All[I].IndexOf(AText) + 1;
+      Exit;
+    end;
+  Assert.Fail(AText + ' not found in ' + AFile);
+end;
+
+function TFormTests.Symbol(const AFile, AText: string): string;
+var
+  Line, Col: Integer;
+  Info: TSymbolInfo;
+begin
+  Place(AFile, AText, Line, Col);
+  if FFeatures.SymbolAt(File_(AFile), Line, Col, Info) then
+    Result := Info.Qualified
+  else
+    Result := '';
+end;
+
+procedure TFormTests.Setup;
+begin
+  FFolder := TPath.Combine(TPath.GetTempPath, 'badger-forms-' + TGUID.NewGuid.ToString);
+  ForceDirectories(FFolder);
+  Put('Controls.pas', ['unit Controls;', 'interface', 'type',
+    '  TNotifyEvent = procedure(Sender: TObject) of object;',
+    '  TControl = class', '  private', '    FOnClick: TNotifyEvent;',
+    '  published', '    property OnClick: TNotifyEvent read FOnClick write FOnClick;', '  end;',
+    '  TButton = class(TControl)', '  private', '    FDefault: Boolean;', '    FPopup: TControl;',
+    '  published', '    property Default: Boolean read FDefault write FDefault;',
+    '    property Popup: TControl read FPopup write FPopup;', '  end;',
+    '  TForm = class(TControl)', '  end;', 'implementation', 'end.']);
+  Put('Main.pas', ['unit Main;', 'interface', 'uses Controls;', 'type',
+    '  TMainForm = class(TForm)', '    btnOk: TButton;', '    pmList: TControl;',
+    '    procedure OkClick(Sender: TObject);', '  end;', 'var', '  MainForm: TMainForm;',
+    'implementation', '{$R *.dfm}', 'procedure TMainForm.OkClick(Sender: TObject);', 'begin',
+    '  btnOk.Default := True;', 'end;', 'end.']);
+  Put('Main.dfm', ['object MainForm: TMainForm', '  Caption = ''Title'' +', '    ''continued''',
+    '  object btnOk: TButton', '    Default = True', '    Popup = pmList', '    OnClick = OkClick',
+    '    Items = <', '      item', '        OnClick = OkClick', '      end>',
+    '    Data = {', '      0102}', '  end', '  object pmList: TControl', '  end', 'end']);
+  FWorkspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  FFeatures := TFeatures.Create(FWorkspace);
+end;
+
+procedure TFormTests.TearDown;
+begin
+  FFeatures.Free;
+  FWorkspace.Free;
+  TDirectory.Delete(FFolder, True);
+end;
+
+procedure TFormTests.NamesOfAFormLeadToTheirDeclarations;
+begin
+  Assert.AreEqual('TMainForm', Symbol('Main.dfm', 'TMainForm'));
+  Assert.AreEqual('MainForm', Symbol('Main.dfm', 'MainForm:'));
+  Assert.AreEqual('TMainForm.btnOk', Symbol('Main.dfm', 'btnOk'));
+  Assert.AreEqual('TButton', Symbol('Main.dfm', 'TButton'));
+  Assert.AreEqual('TButton.Default', Symbol('Main.dfm', 'Default'));
+  Assert.AreEqual('TMainForm.pmList', Symbol('Main.dfm', 'pmList'));
+  Assert.AreEqual('TControl.OnClick', Symbol('Main.dfm', 'OnClick'));
+  Assert.AreEqual('TMainForm.OkClick', Symbol('Main.dfm', 'OkClick'));
+end;
+
+procedure TFormTests.ReferencesAndRenameIncludeTheForm;
+var
+  Line, Col, InForm: Integer;
+  Item: TReference;
+  Changes: TArray<TLocation>;
+begin
+  Place('Main.pas', 'OkClick', Line, Col);
+  InForm := 0;
+  for Item in FFeatures.References(File_('Main.pas'), Line, Col, True) do
+    if Item.Location.FileName.EndsWith('.dfm') then
+      Inc(InForm);
+  Assert.AreEqual(2, InForm, 'both assignments of the handler');
+
+  Changes := FFeatures.Rename(File_('Main.pas'), Line, Col, 'AcceptClick');
+  Assert.AreEqual(4, Integer(Length(Changes)), 'declaration, implementation and two places of the form');
+
+  Place('Main.pas', 'btnOk', Line, Col);
+  InForm := 0;
+  for var Change in FFeatures.Rename(File_('Main.pas'), Line, Col, 'btnAccept') do
+    if Change.FileName.EndsWith('.dfm') then
+      Inc(InForm);
+  Assert.AreEqual(1, InForm, 'the component');
+end;
+
+procedure TFormTests.MissingHandlersAreReported;
+var
+  Findings: TArray<TFinding>;
+begin
+  Assert.AreEqual(0, Integer(Length(LintFile(FWorkspace, File_('Main.dfm')))), 'a complete form');
+  Put('Main.dfm', ['object MainForm: TMainForm', '  object btnOk: TButton', '    OnClick = GoneClick',
+    '  end', 'end']);
+  Findings := LintFile(FWorkspace, File_('Main.dfm'));
+  Assert.AreEqual(1, Integer(Length(Findings)));
+  Assert.AreEqual(3, Findings[0].Line);
+  Assert.Contains(Findings[0].Message, 'GoneClick');
+  var Shown := False;
+  for var Finding in LintFile(FWorkspace, File_('Main.pas')) do
+    Shown := Shown or (Finding.Rule = 'form') and (Finding.Line = 5) and Finding.Message.Contains('Main.dfm(3)');
+  Assert.IsTrue(Shown, 'the finding at the class of the form');
+end;
+
+procedure TFormTests.BinaryFormsAreReadButNotRenamed;
+var
+  Line, Col: Integer;
+  Text: TStringStream;
+  Binary: TMemoryStream;
+begin
+  Text := TStringStream.Create(Lines(['object MainForm: TMainForm', '  object btnOk: TButton',
+    '    OnClick = GoneClick', '  end', 'end']));
+  Binary := TMemoryStream.Create;
+  try
+    ObjectTextToBinary(Text, Binary);
+    Binary.SaveToFile(File_('Main.dfm'));
+  finally
+    Binary.Free;
+    Text.Free;
+  end;
+  Assert.AreEqual(1, Integer(Length(LintFile(FWorkspace, File_('Main.dfm')))));
+  Place('Main.pas', 'btnOk', Line, Col);
+  Assert.WillRaise(
+    procedure
+    begin
+      FFeatures.Rename(File_('Main.pas'), Line, Col, 'btnAccept');
+    end, EArgumentException);
+end;
+
 initialization
+  TDUnitX.RegisterTestFixture(TSettingsTests);
+  TDUnitX.RegisterTestFixture(TFormTests);
   TDUnitX.RegisterTestFixture(TParserTests);
   TDUnitX.RegisterTestFixture(TFeatureTests);
   TDUnitX.RegisterTestFixture(TLintTests);

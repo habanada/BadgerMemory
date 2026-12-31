@@ -30,6 +30,7 @@ uses
   BadgerMemory.Resolver in 'src\index\BadgerMemory.Resolver.pas',
   BadgerMemory.Features in 'src\index\BadgerMemory.Features.pas',
   BadgerMemory.TreeRules in 'src\index\BadgerMemory.TreeRules.pas',
+  BadgerMemory.TypeRules in 'src\index\BadgerMemory.TypeRules.pas',
   BadgerMemory.Lint in 'src\index\BadgerMemory.Lint.pas',
   BadgerMemory.Store in 'src\index\BadgerMemory.Store.pas',
   BadgerMemory.Check in 'src\index\BadgerMemory.Check.pas',

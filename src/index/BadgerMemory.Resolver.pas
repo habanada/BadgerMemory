@@ -1,4 +1,4 @@
-{
+﻿{
   SPDX-FileCopyrightText: 2026 Selahattin Erkoc
   SPDX-License-Identifier: MIT
 }
@@ -40,6 +40,7 @@ type
   TOccurrenceProc = reference to procedure(const AOccurrence: TOccurrence);
   TCallProc = reference to procedure(ANode: TNode; ASymbol: TSymbol; AArguments: Integer);
   TAssignProc = reference to procedure(ATarget, AValue: TNode; ATargetType, AValueType: TVal);
+  TEvaluatedProc = reference to procedure(ANode: TNode; AValue: TVal);
 
   // What is visible at a position.
   TContext = record
@@ -66,6 +67,8 @@ type
     FLocals: TList<TSymbol>;
     FLocalTypes: TDictionary<TSymbol, TVal>;
     FWiths: TList<TVal>;
+    // The number of locals at the time each "with" was entered: its members hide those.
+    FWithLocals: TList<Integer>;
     FClass: TSymbol;
     FRoutine: TSymbol;
     FVisit: TOccurrenceProc;
@@ -77,6 +80,7 @@ type
     FOnUnknownMember: TProc<TNode>;
     FOnCall: TCallProc;
     FOnAssign: TAssignProc;
+    FOnEvaluated: TEvaluatedProc;
     FUnknownWith: Integer;     // "with" statements around whose value has an unknown type
     FMissBase: TSymbol;        // type of the value whose member is missing
     // Position of a requested context
@@ -122,6 +126,7 @@ type
     procedure Statements(ANode: TNode);
     procedure Statement(ANode: TNode);
     function Eval(ANode: TNode; AArguments: Integer = -1): TVal;
+    function EvalNode(ANode: TNode; AArguments: Integer): TVal;
     function EvalName(ANode: TNode; AArguments, AArity: Integer): TVal;
     function EvalMember(ANode: TNode; AArguments, AArity: Integer): TVal;
     function Use(ANode: TNode; ASymbol: TSymbol; AOwner: TVal; AArguments: Integer): TVal;
@@ -168,6 +173,8 @@ type
     property OnCall: TCallProc read FOnCall write FOnCall;
     // Called for every assignment with the types of both sides, which can be nil.
     property OnAssign: TAssignProc read FOnAssign write FOnAssign;
+    // Called for every expression with its type, which can be nil; the types live as long as the resolver.
+    property OnEvaluated: TEvaluatedProc read FOnEvaluated write FOnEvaluated;
     // Inside OnUnresolved: whether everything that could declare the name is known.
     function MissIsCertain: Boolean;
     // Whether the type and all its ancestors are known.
@@ -293,6 +300,7 @@ begin
   FLocals := TList<TSymbol>.Create;
   FLocalTypes := TDictionary<TSymbol, TVal>.Create;
   FWiths := TList<TVal>.Create;
+  FWithLocals := TList<Integer>.Create;
   FByNode := TDictionary<TNode, TSymbol>.Create;
 end;
 
@@ -300,6 +308,7 @@ destructor TResolver.Destroy;
 begin
   FByNode.Free;
   FWiths.Free;
+  FWithLocals.Free;
   FLocalTypes.Free;
   FLocals.Free;
   FActiveHelpers.Free;
@@ -1130,11 +1139,16 @@ var
   Used: TUnitModel;
 begin
   AOwner := nil;
-  for I := FLocals.Count - 1 downto 0 do
-    if SameText(FLocals[I].Name, AName) then
-      Exit(FLocals[I]);
+  // Names declared inside a "with" statement come before its members, and these before the names declared outside.
+  var Local := FLocals.Count - 1;
   for I := FWiths.Count - 1 downto 0 do
   begin
+    while Local >= FWithLocals[I] do
+    begin
+      if SameText(FLocals[Local].Name, AName) then
+        Exit(FLocals[Local]);
+      Dec(Local);
+    end;
     Result := FindMember(FWiths[I], AName, AArguments, AArity);
     if Result <> nil then
     begin
@@ -1142,6 +1156,9 @@ begin
       Exit;
     end;
   end;
+  for I := Local downto 0 do
+    if SameText(FLocals[I].Name, AName) then
+      Exit(FLocals[I]);
   Scope := FClass;
   while (Scope <> nil) and (Scope.Kind <> skUnit) do
   begin
@@ -1320,6 +1337,14 @@ begin
   Result.StartLine := ANode.StartLine;
   Result.EndLine := ANode.EndLine;
   Result.Signature := ASignature;
+  // The type as written, where the declaration names one.
+  if ANode.Kind in [nkVarDecl, nkParam, nkConstDecl] then
+    for var I := 0 to ANode.Count - 1 do
+      if ANode[I].Kind in [nkTypeName, nkStringType] then
+      begin
+        Result.TypeRef := FModel.RefOfNode(ANode[I], FRoutine);
+        Break;
+      end;
   if Result.Signature = '' then
   begin
     Result.Signature := ANode.Name;
@@ -1922,7 +1947,10 @@ begin
           begin
             Value := Eval(ANode[I]);
             if Value <> nil then
-              FWiths.Add(Value);
+              begin
+                FWiths.Add(Value);
+                FWithLocals.Add(FLocals.Count);
+              end;
             if (Value = nil) or (Value.Symbol = nil) or not IsComplete(Value.Symbol) then
               Inc(FUnknownWith);
           end;
@@ -1933,7 +1961,10 @@ begin
             Statement(ANode[ANode.Count - 1]);
           end;
           while FWiths.Count > Count do
+          begin
             FWiths.Delete(FWiths.Count - 1);
+            FWithLocals.Delete(FWithLocals.Count - 1);
+          end;
           FUnknownWith := Unknown_;
         end;
       nkHandler:
@@ -2127,6 +2158,13 @@ end;
 
 // The type of an expression; the names inside are reported. AArguments is the number of call arguments.
 function TResolver.Eval(ANode: TNode; AArguments: Integer): TVal;
+begin
+  Result := EvalNode(ANode, AArguments);
+  if Assigned(FOnEvaluated) and (ANode <> nil) then
+    FOnEvaluated(ANode, Result);
+end;
+
+function TResolver.EvalNode(ANode: TNode; AArguments: Integer): TVal;
 var
   I: Integer;
   Value, Previous: TVal;

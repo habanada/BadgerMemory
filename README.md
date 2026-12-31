@@ -178,7 +178,7 @@ An `except` block that holds a comment counts as intended.
 
 ## Limits
 
-- BadgerMemory is not a compiler: many type errors are not reported. The VS Code extension can show the messages of
+- BadgerMemory is not a compiler: type errors in computed expressions and in generic code are not reported. The VS Code extension can show the messages of
   the Delphi compiler instead.
 - Overloads are chosen by the number and the basic types of the arguments, not by every rule of the compiler.
 - A library without sources needs `dcu32int.exe`; without it, names that lead into it stay unresolved.
@@ -191,11 +191,19 @@ MIT, see [LICENSE](LICENSE).
 
 ## Errors without the compiler
 
-Reported in the editor while typing, by `badger errors` and by `badger lint`: names without a declaration, calls with
-a number of arguments that no declaration accepts, and assignments of literals or variables of an incompatible type.
+Reported in the editor while typing, by `badger errors` and by `badger lint`:
+
+- names without a declaration, including unknown values of an enumeration and unknown names behind `inherited`,
+- calls with a number of arguments that no declaration accepts,
+- literals and variables of a type that does not fit an assignment, an operator, a parameter or a `case`,
+- conditions that are not Boolean, assignments to a routine, constants passed to `var` parameters and `raise` of
+  something that is no object,
+- `override` without a virtual method in an ancestor, and interface methods that a class lacks.
+
 A finding is made only where everything that could declare a name is known, so some errors of the compiler stay
-unreported: files with syntax errors or with unknown units, FreePascal files, "with" statements on unknown values and
-most computed expressions are not judged.
+unreported: files with syntax errors or with unknown units, FreePascal files and most computed expressions are not
+judged. Types are not checked inside `with` statements, and classes with an ancestor read from a compiled unit are not
+checked for `override` and interface methods.
 
 The syntax tree of a single file shows further errors, which need no other unit: a method without an implementation or
 without a declaration, a heading that differs from its declaration, names declared twice, a missing `overload`,

@@ -9,7 +9,8 @@ unit BadgerMemory.Diagnose;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Generics.Collections, BadgerMemory.Workspace, BadgerMemory.Model;
+  System.SysUtils, System.Classes, System.Generics.Collections,
+  System.Generics.Defaults, BadgerMemory.Workspace, BadgerMemory.Model;
 
 type
   TProblem = record
@@ -25,7 +26,7 @@ function UnknownUnit(AWorkspace: TWorkspace; const AFile: string): string;
 implementation
 
 uses
-  System.StrUtils, BadgerMemory.Ast, BadgerMemory.Resolver, BadgerMemory.Dfm,
+  System.StrUtils, BadgerMemory.Ast, BadgerMemory.Resolver, BadgerMemory.Dfm, BadgerMemory.TypeRules,
   BadgerMemory.Preprocessor, BadgerMemory.Lexer;
 
 function IsKeyword(const AName: string): Boolean;
@@ -210,6 +211,7 @@ begin
     Exit;
   List := TList<TProblem>.Create;
   Resolver := TResolver.Create(AWorkspace);
+  var Facts := TWalkFacts.Create;
   var Lines := TStringList.Create;
   try
     Lines.Text := AWorkspace.TextOf(AFile);
@@ -276,12 +278,49 @@ begin
         if Wanted <> '' then
           Add(AValue, 'incompatible-types', Format('Incompatible types: ''%s'' and ''%s''', [Wanted, Given]));
       end;
+    // A member that a built-in type does not have; only a helper could declare it.
+    Resolver.OnUnknownMember :=
+      procedure(ANode: TNode)
+      begin
+        // Only for a variable declared as a plain number or Boolean: strings and characters have many helpers.
+        if (ANode.FileIndex = 0) and Resolver.MissIsCertain and (ANode.Count > 0) and
+          (ANode[0].Kind = nkIdentifier) and not ANode.Name.StartsWith('&') and
+          MatchText(DeclaredTypeName(Facts.SymbolAt(ANode[0])),
+            ['Integer', 'Cardinal', 'Byte', 'Word', 'Int64', 'UInt64', 'Boolean']) then
+          Add(ANode, 'undeclared-identifier', Format('Undeclared identifier: ''%s''', [ANode.Name]));
+      end;
+    Resolver.OnEvaluated :=
+      procedure(ANode: TNode; AValue: TVal)
+      begin
+        Facts.Types.AddOrSetValue(ANode, AValue);
+      end;
     Resolver.Walk(Model,
       procedure(const AItem: TOccurrence)
       begin
+        if AItem.FileIndex = 0 then
+          Facts.Symbols.AddOrSetValue(TWalkFacts.Position(AItem.Line, AItem.Col), AItem.Symbol);
       end);
+    CheckTypes(AWorkspace, Resolver, Model, Facts,
+      procedure(ANode: TNode; const ARule, AMessage: string)
+      begin
+        if ANode.FileIndex <> 0 then
+          Exit;
+        // One message for a place; the earlier checks are the more precise ones.
+        for var Item in List do
+          if (Item.Line = ANode.Line) and (Item.Col = ANode.Col) then
+            Exit;
+        Add(ANode, ARule, AMessage);
+      end);
+    List.Sort(TComparer<TProblem>.Construct(
+      function(const ALeft, ARight: TProblem): Integer
+      begin
+        Result := ALeft.Line - ARight.Line;
+        if Result = 0 then
+          Result := ALeft.Col - ARight.Col;
+      end));
     Result := List.ToArray;
   finally
+    Facts.Free;
     Resolver.Free;
     List.Free;
     Lines.Free;

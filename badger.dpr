@@ -33,6 +33,7 @@ uses
   BadgerMemory.TypeRules in 'src\index\BadgerMemory.TypeRules.pas',
   BadgerMemory.Lint in 'src\index\BadgerMemory.Lint.pas',
   BadgerMemory.Store in 'src\index\BadgerMemory.Store.pas',
+  BadgerMemory.Knowledge in 'src\index\BadgerMemory.Knowledge.pas',
   BadgerMemory.Check in 'src\index\BadgerMemory.Check.pas',
   BadgerMemory.Coverage in 'src\index\BadgerMemory.Coverage.pas',
   BadgerMemory.Tools in 'src\BadgerMemory.Tools.pas',
@@ -78,7 +79,13 @@ const
     '  badger missing <file>          unknown names and the units that declare them'#10 +
     'Memory'#10 +
     '  badger index [<folder>]        create or update the index'#10 +
-    '  badger note|decision|rule <text> [--target <name|file>]'#10 +
+    '  badger goal <text> [--keep-going]   what is to be reached; with the option the agent is held while it is open'#10 +
+    '  badger task <text>             a step that is still to be done'#10 +
+    '  badger done <number>           finish a goal or task'#10 +
+    '  badger status                  goals, open tasks, rules and decisions'#10 +
+    '  badger rule <text> [--forbid <regex>] [--require <regex>] [--files <masks>]'#10 +
+    '  badger check [file]            what breaks the rules that carry a pattern'#10 +
+    '  badger note|decision <text> [--target <name|file>]'#10 +
     '  badger notes [<name|file>]     recorded entries, outdated ones marked'#10 +
     '  badger forget <number>         remove an entry'#10 +
     '  badger history [<code|text>]   compiler errors and their solutions'#10 +
@@ -104,6 +111,8 @@ var
   Fpc: Boolean;
   Apply: Boolean;
   InImplementation: Boolean;
+  KeepGoing: Boolean;
+  Forbid, Require, Masks: string;
   Ide: Integer;
   Values: TStringList;
 
@@ -143,6 +152,14 @@ begin
       Config := Following
     else if Value = '--project' then
       Project := Following
+    else if Value = '--keep-going' then
+      KeepGoing := True
+    else if Value = '--forbid' then
+      Forbid := Following
+    else if Value = '--require' then
+      Require := Following
+    else if Value = '--files' then
+      Masks := Following
     else if Value = '--implementation' then
       InImplementation := True
     else if Value = '--ide' then
@@ -209,6 +226,15 @@ begin
       Found := Session.Index(Text)
     else if Command = 'notes' then
       Found := Session.Notes(Argument, '', Text)
+    else if Command = 'status' then
+      Found := Session.Status(Text)
+    else if Command = 'check' then
+    begin
+      Found := Session.Check(Argument, Text);
+      // Broken rules are a failure for a script that asks.
+      if Found and Text.Contains('rule #') then
+        ExitCode := 1;
+    end
     else if Command = 'history' then
       Found := Session.History(Argument, Text)
     else if Command = 'settings' then
@@ -277,8 +303,17 @@ begin
         Found := Session.Outline(Argument, Text)
       else if Command = 'at' then
         Found := Session.At(Argument, Text)
-      else if (Command = 'note') or (Command = 'decision') or (Command = 'rule') then
+      else if (Command = 'note') or (Command = 'decision') or (Command = 'task') then
         Text := Format('recorded as #%d'#10, [Session.Store.AddNote(Command, Target, Argument)])
+      else if Command = 'goal' then
+        Text := Format('recorded as #%d'#10, [Session.Store.AddGoal(Argument, KeepGoing)])
+      else if Command = 'rule' then
+        Text := Format('recorded as #%d'#10, [Session.Store.AddRule(Argument, Forbid, Require, Masks)])
+      else if Command = 'done' then
+      begin
+        Found := Session.Store.Finish(StrToInt64(Argument));
+        Text := 'done'#10;
+      end
       else if Command = 'forget' then
         Found := Session.Store.RemoveNote(StrToInt64(Argument))
       else if Command = 'solved' then

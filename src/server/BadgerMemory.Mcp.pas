@@ -23,7 +23,7 @@ type
   end;
 
 const
-  Tools: array[0..33] of TToolInfo = (
+  Tools: array[0..36] of TToolInfo = (
     (Name: 'context'; Description: 'Declaration and implementation of a type, method, routine or unit: only the ' +
      'relevant lines of the sources, with base types and attached notes.';
      Parameters: 'name:string:1:Name, "TFoo", "TFoo.Bar" or a unit name'),
@@ -90,9 +90,16 @@ const
      'earlier solutions.'; Parameters: 'project:string:1:The .dproj file'),
     (Name: 'test_project'; Description: 'Builds and runs a DUnitX project; totals and failures only.';
      Parameters: 'project:string:1:The .dproj file'),
-    (Name: 'note_add'; Description: 'Records a note, an architecture decision or a project rule. A note about a ' +
-     'symbol or file is marked stale when that source changes.';
-     Parameters: 'text:string:1:The note|kind:string:0:note, decision or rule|target:string:0:Symbol or file'),
+    (Name: 'note_add'; Description: 'Records a goal, a task, a note, an architecture decision or a project rule. A ' +
+     'note about a symbol or file is marked stale when that source changes. A rule with a pattern is checked.';
+     Parameters: 'text:string:1:The note|kind:string:0:goal, task, note, decision or rule|target:string:0:Symbol or ' +
+     'file|forbid:string:0:Rule: a line must not match this regular expression|require:string:0:Rule: a file must ' +
+     'match this regular expression|files:string:0:Rule: file masks separated by ";"|keepgoing:integer:0:Goal: 1 ' +
+     'holds the agent while it is open'),
+    (Name: 'done'; Description: 'Finishes a goal or a task.'; Parameters: 'id:integer:1:Number of the entry'),
+    (Name: 'status'; Description: 'Goals, open tasks, rules and decisions of the project.'; Parameters: ''),
+    (Name: 'check_rules'; Description: 'What breaks the rules of the project.';
+     Parameters: 'file:string:0:File path, all sources without it'),
     (Name: 'notes'; Description: 'Recorded notes, decisions and rules, with stale ones marked.';
      Parameters: 'target:string:0:Symbol or file|kind:string:0:note, decision or rule'),
     (Name: 'note_remove'; Description: 'Removes a note.'; Parameters: 'id:integer:1:Number of the note'),
@@ -218,8 +225,24 @@ begin
     Kind := Arg('kind');
     if Kind = '' then
       Kind := 'note';
-    Result := 'recorded as #' + IntToStr(ASession.Store.AddNote(Kind, Arg('target'), Arg('text')));
+    var Number: Int64;
+    if Kind = 'goal' then
+      Number := ASession.Store.AddGoal(Arg('text'), JsonInt(AArguments, 'keepgoing') = 1)
+    else if Kind = 'rule' then
+      Number := ASession.Store.AddRule(Arg('text'), Arg('forbid'), Arg('require'), Arg('files'))
+    else
+      Number := ASession.Store.AddNote(Kind, Arg('target'), Arg('text'));
+    Result := 'recorded as #' + IntToStr(Number);
   end
+  else if AName = 'done' then
+  begin
+    Found := ASession.Store.Finish(JsonInt(AArguments, 'id'));
+    Result := 'done';
+  end
+  else if AName = 'status' then
+    Found := ASession.Status(Result)
+  else if AName = 'check_rules' then
+    Found := ASession.Check(Arg('file'), Result)
   else if AName = 'notes' then
     Found := ASession.Notes(Arg('target'), Arg('kind'), Result)
   else if AName = 'note_remove' then

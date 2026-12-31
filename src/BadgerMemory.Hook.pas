@@ -2,14 +2,16 @@
   SPDX-FileCopyrightText: 2026 Selahattin Erkoc
   SPDX-License-Identifier: MIT
 }
-// The hooks of a coding agent: the event arrives as JSON on standard input, the answer is context for the agent.
-// A hook never fails and says nothing when it has nothing to say.
+// The hooks of a coding agent: the event arrives as JSON on standard input, the answer is JSON for the agent. A hook
+// never fails and says nothing when it has nothing to say.
 unit BadgerMemory.Hook;
 
 interface
 
 // Everything on standard input, read as UTF-8.
 function ReadStandardInput: string;
+// The answer to one event, empty if there is nothing to say.
+function HookAnswer(const AInput: string): string;
 procedure RunHook;
 
 implementation
@@ -17,10 +19,12 @@ implementation
 uses
   Winapi.Windows, System.SysUtils, System.Classes, System.IOUtils, System.StrUtils, System.JSON,
   System.RegularExpressions, System.Generics.Collections, BadgerMemory.Workspace, BadgerMemory.Lint,
-  BadgerMemory.Store, BadgerMemory.Tools;
+  BadgerMemory.Store, BadgerMemory.Knowledge, BadgerMemory.Tools;
 
 const
   MaxLines = 15;
+  // A goal that keeps the agent working holds it back at most this often in one session.
+  MaxHolds = 100;
 
 function ReadStandardInput: string;
 var
@@ -42,7 +46,7 @@ begin
   end;
 end;
 
-procedure Answer(const AEvent, AContext: string);
+function Context(const AEvent, AContext: string): string;
 begin
   var Output := TJSONObject.Create;
   try
@@ -50,13 +54,25 @@ begin
     Specific.AddPair('hookEventName', AEvent);
     Specific.AddPair('additionalContext', AContext);
     Output.AddPair('hookSpecificOutput', Specific);
-    Write(Output.ToJSON);
+    Result := Output.ToJSON;
   finally
     Output.Free;
   end;
 end;
 
-// A folder with a Pascal project: it has an index, or project files at its top or one level below.
+function Hold(const AReason: string): string;
+begin
+  var Output := TJSONObject.Create;
+  try
+    Output.AddPair('decision', 'block');
+    Output.AddPair('reason', AReason);
+    Result := Output.ToJSON;
+  finally
+    Output.Free;
+  end;
+end;
+
+// A folder with a Pascal project: it has project files at its top or, in a repository, one level below.
 function PascalProject(const AFolder: string): Boolean;
 
   function Holds(const APath: string): Boolean;
@@ -67,9 +83,10 @@ function PascalProject(const AFolder: string): Boolean;
 begin
   if not TDirectory.Exists(AFolder) then
     Exit(False);
-  if TDirectory.Exists(TPath.Combine(AFolder, '.badger')) or Holds(AFolder) then
+  if Holds(AFolder) then
     Exit(True);
-  if not TDirectory.Exists(TPath.Combine(AFolder, '.git')) then
+  if not TDirectory.Exists(TPath.Combine(AFolder, '.git')) and
+    not TDirectory.Exists(TPath.Combine(AFolder, '.badger')) then
     Exit(False);
   for var Folder in TDirectory.GetDirectories(AFolder) do
     if Holds(Folder) then
@@ -77,11 +94,11 @@ begin
   Result := False;
 end;
 
-// The nearest folder at or above a file that holds an index or a repository, empty if there is none.
-function RootOf(const AFile: string): string;
+// The nearest folder at or above a path that holds an index or a repository, empty if there is none.
+function RootOf(const APath: string): string;
 begin
-  Result := ExtractFileDir(AFile);
-  while (Result <> '') and not TDirectory.Exists(TPath.Combine(Result, '.badger')) and
+  Result := ExtractFileDir(APath);
+  while (Result <> '') and not TFile.Exists(TPath.Combine(Result, '.badger\index.db')) and
     not TDirectory.Exists(TPath.Combine(Result, '.git')) do
   begin
     var Parent := ExtractFileDir(Result);
@@ -91,77 +108,210 @@ begin
   end;
 end;
 
-procedure SessionStart(const AFolder: string);
+function HasMemory(const ARoot: string): Boolean;
 begin
-  if not PascalProject(AFolder) then
-    Exit;
-  var Text := 'Pascal project. Use badger before reading whole files: context <name>, find <text>, api <type>, ' +
-    'references <name>; after editing: badger changed; badger tests; badger build <dproj>; badger test <dproj>.'#10;
-  if TFile.Exists(TPath.Combine(AFolder, '.badger\index.db')) then
+  Result := (ARoot <> '') and TFile.Exists(TPath.Combine(ARoot, '.badger\index.db'));
+end;
+
+// The files a tool call writes: one for the editing tools, several for a patch.
+function WrittenFiles(AInput: TJSONValue; const AFolder: string): TArray<string>;
+begin
+  Result := nil;
+  var Name := AInput.GetValue<string>('tool_name', '');
+  if MatchText(Name, ['Edit', 'Write', 'MultiEdit']) then
   begin
-    var Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(AFolder));
-    var Store := TStore.Create(Workspace, AFolder, '');
+    var FileName := AInput.GetValue<string>('tool_input.file_path', '');
+    if FileName <> '' then
+      Result := [FileName];
+  end
+  else if SameText(Name, 'apply_patch') then
+    for var Match in TRegEx.Matches(AInput.GetValue<string>('tool_input.command', ''),
+      '^\*\*\* (?:Add File|Update File|Move to): (.+?)\s*$', [roMultiLine]) do
+      Result := Result + [Match.Groups[1].Value];
+  for var I := 0 to High(Result) do
+  begin
+    Result[I] := Result[I].Replace('/', '\');
+    if not TPath.IsPathRooted(Result[I]) then
+      Result[I] := TPath.Combine(AFolder, Result[I]);
+    Result[I] := TPath.GetFullPath(Result[I]);
+  end;
+end;
+
+type
+  // The memory of one project, opened for the time of a hook.
+  TOpened = record
+    Workspace: TWorkspace;
+    Store: TStore;
+    procedure Open(const ARoot: string);
+    procedure Close;
+  end;
+
+procedure TOpened.Open(const ARoot: string);
+begin
+  Store := nil;
+  Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(ARoot));
+  if HasMemory(ARoot) then
+    Store := TStore.Create(Workspace, ARoot, '');
+end;
+
+procedure TOpened.Close;
+begin
+  FreeAndNil(Store);
+  FreeAndNil(Workspace);
+end;
+
+function SessionStart(AInput: TJSONValue; const AFolder: string): string;
+var
+  Memory: TOpened;
+begin
+  Result := '';
+  var Root := RootOf(TPath.Combine(AFolder, '_'));
+  var Text := '';
+  if PascalProject(AFolder) or (Root <> '') and PascalProject(Root) then
+    Text := 'Pascal project. Use badger before reading whole files: context <name>, find <text>, api <type>, ' +
+      'references <name>; after editing: badger changed; badger tests; badger build <dproj>; badger test <dproj>.'#10;
+  if HasMemory(Root) then
+  begin
+    Memory.Open(Root);
     try
+      // The context was emptied: what was shown before has to be shown again.
+      Memory.Store.SetState('rules:' + AInput.GetValue<string>('session_id', ''), '');
+      var Briefed := Briefing(Memory.Store, True);
       var Count := 0;
-      for var Note in Store.Notes('', '') do
-        if Count < MaxLines then
-        begin
-          Inc(Count);
-          Text := Text + Format('%s #%d %s: %s%s'#10, [Note.Kind, Note.Id, Note.Target, Note.Text,
-            IfThen(Note.Stale <> '', ' (stale: ' + Note.Stale + ')')]);
-        end;
-      Count := 0;
-      for var Entry in Store.Errors('', 200) do
+      for var Entry in Memory.Store.Errors('', 200) do
         if (Entry.Fixed = '') and (Count < 5) then
         begin
           Inc(Count);
-          Text := Text + Format('open build error #%d %s %s(%d): %s'#10, [Entry.Id, Entry.Code, Entry.FileName,
+          Briefed := Briefed + Format('open build error #%d %s %s(%d): %s'#10, [Entry.Id, Entry.Code, Entry.FileName,
             Entry.Line, Entry.Message]);
         end;
+      if Briefed <> '' then
+      begin
+        if MatchText(AInput.GetValue<string>('source', ''), ['compact', 'resume']) then
+          Text := Text + 'The context was compacted or resumed. What follows still applies.'#10;
+        Text := Text + Briefed +
+          'Record new goals and tasks with "badger goal|task <text>", finish them with "badger done <number>".'#10;
+      end;
     finally
-      Store.Free;
-      Workspace.Free;
+      Memory.Close;
     end;
   end;
-  Answer('SessionStart', Text);
+  if Text <> '' then
+    Result := Context('SessionStart', Text);
 end;
 
-// Errors of a Pascal file that was just written.
-procedure AfterEdit(const AFile: string);
+function PromptSubmit(const AFolder: string): string;
+var
+  Memory: TOpened;
 begin
-  var Path := AFile.Replace('/', '\');
-  if not MatchText(ExtractFileExt(Path), ['.pas', '.pp', '.dpr', '.dpk', '.lpr']) or not TFile.Exists(Path) then
+  Result := '';
+  var Root := RootOf(TPath.Combine(AFolder, '_'));
+  if not HasMemory(Root) then
     Exit;
-  var Root := RootOf(TPath.GetFullPath(Path));
-  if not PascalProject(Root) then
-    Exit;
-  var Text := '';
-  var Count := 0;
-  var Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(Root));
+  Memory.Open(Root);
   try
-    for var Finding in LintFile(Workspace, TPath.GetFullPath(Path)) do
-      if (Finding.Severity = svError) and (Count < MaxLines) then
-      begin
-        Inc(Count);
-        Text := Text + Format('%s(%d,%d): %s [%s]'#10, [ExtractFileName(Path), Finding.Line, Finding.Col,
-          Finding.Message, Finding.Rule]);
-      end;
+    var Text := Reminder(Memory.Store);
+    if Text <> '' then
+      Result := Context('UserPromptSubmit', Text);
   finally
-    Workspace.Free;
+    Memory.Close;
   end;
-  if Count > 0 then
-    Answer('PostToolUse', 'badger found errors in the written file (no compiler run):'#10 + Text);
+end;
+
+// The rules that apply to a file, before it is written for the first time in a session.
+function BeforeEdit(AInput: TJSONValue; const AFolder: string): string;
+var
+  Memory: TOpened;
+begin
+  Result := '';
+  var Files := WrittenFiles(AInput, AFolder);
+  if Files = nil then
+    Exit;
+  var Root := RootOf(Files[0]);
+  if not HasMemory(Root) then
+    Exit;
+  Memory.Open(Root);
+  try
+    var Key := 'rules:' + AInput.GetValue<string>('session_id', '');
+    var Shown := Memory.Store.State(Key);
+    var Text := '';
+    for var Rule in Memory.Store.Notes('', 'rule', False) do
+      for var FileName in Files do
+        if RuleApplies(Rule, Memory.Store.Relative(FileName)) and not Shown.Contains(Format(';%d;', [Rule.Id])) then
+        begin
+          Shown := Shown + Format(';%d;', [Rule.Id]);
+          Text := Text + Format('rule #%d: %s'#10, [Rule.Id, Rule.Text]);
+        end;
+    if Text <> '' then
+    begin
+      Memory.Store.SetState(Key, Shown);
+      Result := Context('PreToolUse', 'Rules of this project for the file that is being written:'#10 + Text);
+    end;
+  finally
+    Memory.Close;
+  end;
+end;
+
+// Errors and broken rules of the files that were just written.
+function AfterEdit(AInput: TJSONValue; const AFolder: string): string;
+var
+  Memory: TOpened;
+begin
+  Result := '';
+  var Errors := '';
+  var Broken := '';
+  var Count := 0;
+  for var Path in WrittenFiles(AInput, AFolder) do
+  begin
+    if not TFile.Exists(Path) then
+      Continue;
+    var Root := RootOf(Path);
+    var Pascal := MatchText(ExtractFileExt(Path), ['.pas', '.pp', '.dpr', '.dpk', '.lpr']) and (Root <> '') and
+      PascalProject(Root);
+    if not Pascal and not HasMemory(Root) then
+      Continue;
+    Memory.Open(Root);
+    try
+      if Pascal then
+        for var Finding in LintFile(Memory.Workspace, Path) do
+          if (Finding.Severity = svError) and (Count < MaxLines) then
+          begin
+            Inc(Count);
+            Errors := Errors + Format('%s(%d,%d): %s [%s]'#10, [ExtractFileName(Path), Finding.Line, Finding.Col,
+              Finding.Message, Finding.Rule]);
+          end;
+      if Memory.Store <> nil then
+        for var Violation in CheckRules(Memory.Store, Path) do
+          if Count < MaxLines then
+          begin
+            Inc(Count);
+            Broken := Broken + Describe(Memory.Store, Violation) + #10;
+          end;
+    finally
+      Memory.Close;
+    end;
+  end;
+  var Text := '';
+  if Errors <> '' then
+    Text := 'badger found errors in the written file (no compiler run):'#10 + Errors;
+  if Broken <> '' then
+    Text := Text + 'Rules of the project are broken; correct this before going on:'#10 + Broken;
+  if Text <> '' then
+    Result := Context('PostToolUse', Text);
 end;
 
 // Earlier solutions of the compiler errors in the output of a command.
-procedure AfterCommand(const AFolder, AOutput: string);
+function AfterCommand(const AFolder, AOutput: string): string;
+var
+  Memory: TOpened;
 begin
-  if not TFile.Exists(TPath.Combine(AFolder, '.badger\index.db')) then
+  Result := '';
+  var Root := RootOf(TPath.Combine(AFolder, '_'));
+  if not HasMemory(Root) then
     Exit;
   var Text := '';
   var Seen: TArray<string> := nil;
-  var Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(AFolder));
-  var Store := TStore.Create(Workspace, AFolder, '');
+  Memory.Open(Root);
   try
     for var Match in TRegEx.Matches(AOutput, '\.(?:pas|dpr|dpk|inc)\(\d+[^\r\n]{0,80}?\b([EF]\d{4})\b') do
     begin
@@ -169,7 +319,7 @@ begin
       if MatchText(Code, Seen) then
         Continue;
       Seen := Seen + [Code];
-      for var Entry in Store.Errors(Code, 20) do
+      for var Entry in Memory.Store.Errors(Code, 20) do
         if Entry.Solution <> '' then
         begin
           Text := Text + Format('%s was solved before in %s (#%d): %s'#10, [Code, Entry.FileName, Entry.Id,
@@ -178,42 +328,103 @@ begin
         end;
     end;
   finally
-    Store.Free;
-    Workspace.Free;
+    Memory.Close;
   end;
   if Text <> '' then
-    Answer('PostToolUse', Text);
+    Result := Context('PostToolUse', Text);
 end;
 
-procedure RunHook;
+// A goal that asks for it holds the agent while tasks are open. A second attempt to stop without a finished or a
+// new task in between is let through, so that a question to the user cannot turn into a loop.
+function Stopping(AInput: TJSONValue; const AFolder: string): string;
+var
+  Memory: TOpened;
 begin
+  Result := '';
+  var Root := RootOf(TPath.Combine(AFolder, '_'));
+  if not HasMemory(Root) then
+    Exit;
+  Memory.Open(Root);
   try
-    var Input := TJSONObject.ParseJSONValue(ReadStandardInput);
+    var Wanted := '';
+    var Open := '';
+    var Signature := '';
+    for var Note in Memory.Store.Notes('', '', False) do
+      if (Note.Done = '') and (Note.Kind = 'goal') and Note.KeepGoing then
+      begin
+        Wanted := Wanted + Format('goal #%d: %s'#10, [Note.Id, Note.Text]);
+        Signature := Signature + Format('g%d;', [Note.Id]);
+      end
+      else if (Note.Done = '') and (Note.Kind = 'task') then
+      begin
+        Open := Open + Format('open task #%d: %s'#10, [Note.Id, Note.Text]);
+        Signature := Signature + Format('t%d;', [Note.Id]);
+      end;
+    if Wanted = '' then
+      Exit;
+    var Key := 'stop:' + AInput.GetValue<string>('session_id', '');
+    var Parts := Memory.Store.State(Key).Split(['|']);
+    var Holds := 0;
+    var Last := '';
+    if Length(Parts) = 2 then
+    begin
+      Holds := StrToIntDef(Parts[0], 0);
+      Last := Parts[1];
+    end;
+    if AInput.GetValue<Boolean>('stop_hook_active', False) and (Last = Signature) or (Holds >= MaxHolds) then
+      Exit;
+    Memory.Store.SetState(Key, Format('%d|%s', [Holds + 1, Signature]));
+    Result := Hold('A goal of this project asks to keep working.'#10 + Wanted + Open +
+      'Go on with the next open task and finish it with "badger done <number>". Record what is still missing with ' +
+      '"badger task <text>", and close the goal with "badger done <number>" once it is reached. If only a decision ' +
+      'of the user is missing, say which one and stop.');
+  finally
+    Memory.Close;
+  end;
+end;
+
+function HookAnswer(const AInput: string): string;
+begin
+  Result := '';
+  try
+    var Input := TJSONObject.ParseJSONValue(AInput);
     try
       if Input = nil then
         Exit;
       var Event := Input.GetValue<string>('hook_event_name', '');
       var Folder := Input.GetValue<string>('cwd', '').Replace('/', '\');
+      var Tool := Input.GetValue<string>('tool_name', '');
+      var Editing := MatchText(Tool, ['Edit', 'Write', 'MultiEdit', 'apply_patch']);
       if Event = 'SessionStart' then
-        SessionStart(Folder)
+        Result := SessionStart(Input, Folder)
+      else if Event = 'UserPromptSubmit' then
+        Result := PromptSubmit(Folder)
+      else if Event = 'Stop' then
+        Result := Stopping(Input, Folder)
+      else if (Event = 'PreToolUse') and Editing then
+        Result := BeforeEdit(Input, Folder)
+      else if (Event = 'PostToolUse') and Editing then
+        Result := AfterEdit(Input, Folder)
       else if Event = 'PostToolUse' then
       begin
-        var Name := Input.GetValue<string>('tool_name', '');
-        if MatchText(Name, ['Edit', 'Write', 'MultiEdit']) then
-          AfterEdit(Input.GetValue<string>('tool_input.file_path', ''))
-        else
-        begin
-          var Response: TJSONValue;
-          if Input.TryGetValue<TJSONValue>('tool_response', Response) then
-            AfterCommand(RootOf(TPath.Combine(Folder, '_')), Response.ToJSON.Replace('\\', '\'));
-        end;
+        var Response: TJSONValue;
+        if Input.TryGetValue<TJSONValue>('tool_response', Response) then
+          Result := AfterCommand(Folder, Response.ToJSON.Replace('\\', '\'));
       end;
     finally
       Input.Free;
     end;
   except
     // A hook must not disturb the work it watches.
+    Result := '';
   end;
+end;
+
+procedure RunHook;
+begin
+  var Text := HookAnswer(ReadStandardInput);
+  if Text <> '' then
+    Write(Text);
 end;
 
 end.

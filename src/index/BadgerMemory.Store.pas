@@ -27,10 +27,14 @@ type
 
   TNote = record
     Id: Int64;
-    Kind: string;       // "note", "decision" or "rule"
+    Kind: string;       // "goal", "task", "note", "decision" or "rule"
     Target: string;     // qualified symbol or file name, empty for the whole project
     Text, Created: string;
     Stale: string;      // why the note may no longer hold, empty if it does
+    Done: string;       // when a goal or task was finished, empty while it is open
+    KeepGoing: Boolean; // a goal that asks the agent not to stop while it is open
+    // What a rule looks for: a line must not match "Forbid", a file must match "Require".
+    Forbid, Require, Files: string;
   end;
 
   TErrorEntry = record
@@ -62,8 +66,16 @@ type
     function Relative(const AFile: string): string;
 
     function AddNote(const AKind, ATarget, AText: string): Int64;
-    // Notes of one target, or all; with AKind only of that kind.
-    function Notes(const ATarget, AKind: string): TArray<TNote>;
+    // A rule that can be checked. AFiles holds file masks separated by ";", empty for Pascal sources.
+    function AddRule(const AText, AForbid, ARequire, AFiles: string): Int64;
+    function AddGoal(const AText: string; AKeepGoing: Boolean): Int64;
+    // Marks a goal or task as finished.
+    function Finish(AId: Int64): Boolean;
+    // Notes of one target, or all; with AKind only of that kind. Without AStale the sources are not compared.
+    function Notes(const ATarget, AKind: string; AStale: Boolean = True): TArray<TNote>;
+    // Values that the hooks keep between two calls.
+    function State(const AKey: string): string;
+    procedure SetState(const AKey, AValue: string);
     function RemoveNote(AId: Int64): Boolean;
 
     function AddError(const ACode, AMessage, AFile: string; ALine: Integer; const ASolution: string): Int64;
@@ -79,12 +91,34 @@ implementation
 
 uses
   System.IOUtils, System.Hash, System.Variants, System.DateUtils, System.StrUtils, System.RegularExpressions,
+  System.RegularExpressionsCore,
   FireDAC.Stan.Def, FireDAC.Stan.Async, FireDAC.Stan.Param, FireDAC.DApt, FireDAC.Phys.SQLite,
   FireDAC.Phys.SQLiteWrapper.Stat, Data.DB, BadgerMemory.Files, BadgerMemory.Features;
 
 const
   // The index tables are rebuilt when this changes; notes and errors are kept.
   SchemaVersion = 3;
+
+// The memory of a project is private: a repository that does not ignore its folder gets an entry of its own.
+procedure HideFromGit(const ARoot: string);
+begin
+  var Info := ARoot + '\.git\info';
+  if not TDirectory.Exists(ARoot + '\.git') then
+    Exit;
+  var Ignore := ARoot + '\.gitignore';
+  if TFile.Exists(Ignore) and TFile.ReadAllText(Ignore).Contains('.badger') then
+    Exit;
+  var Exclude := Info + '\exclude';
+  var Text := '';
+  if TFile.Exists(Exclude) then
+    Text := TFile.ReadAllText(Exclude);
+  if Text.Contains('.badger') then
+    Exit;
+  ForceDirectories(Info);
+  if (Text <> '') and not Text.EndsWith(#10) then
+    Text := Text + #10;
+  TFile.WriteAllText(Exclude, Text + '.badger/'#10, TEncoding.ANSI);
+end;
 
 constructor TStore.Create(AWorkspace: TWorkspace; const ARoot, ADatabase: string);
 var
@@ -97,12 +131,16 @@ begin
   if Database = '' then
     Database := FRoot + '\.badger\index.db';
   ForceDirectories(ExtractFilePath(TPath.GetFullPath(Database)));
+  if ADatabase = '' then
+    HideFromGit(FRoot);
   FDb := TFDConnection.Create(nil);
   FDb.DriverName := 'SQLite';
   FDb.Params.Database := Database;
   FDb.Params.Values['LockingMode'] := 'Normal';
   FDb.Params.Values['BusyTimeout'] := '10000';
   FDb.Open;
+  // Patterns of rules can begin or end with white space.
+  FDb.FormatOptions.StrsTrim := False;
   CreateSchema;
 end;
 
@@ -129,7 +167,9 @@ const
     'CREATE INDEX uses_file ON uses_(file)',
     'CREATE INDEX uses_unit ON uses_(unit)',
     'CREATE INDEX files_unit ON files(unit)');
-  Knowledge: array[0..1] of string = (
+  Added: array[0..4] of string = ('done TEXT', 'keep INTEGER', 'forbid TEXT', 'require TEXT', 'files TEXT');
+  Knowledge: array[0..2] of string = (
+    'CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT)',
     'CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, target TEXT COLLATE NOCASE,' +
     ' text TEXT NOT NULL, hash TEXT, created TEXT)',
     'CREATE TABLE IF NOT EXISTS errors (id INTEGER PRIMARY KEY, code TEXT COLLATE NOCASE, message TEXT,' +
@@ -139,6 +179,11 @@ var
 begin
   for Statement in Knowledge do
     FDb.ExecSQL(Statement);
+  // Columns that came later; what is recorded stays.
+  for Statement in Added do
+    if FDb.ExecSQLScalar('SELECT count(*) FROM pragma_table_info(''notes'') WHERE name = ''' +
+      Statement.Split([' '])[0] + '''') = 0 then
+      FDb.ExecSQL('ALTER TABLE notes ADD COLUMN ' + Statement);
   if FDb.ExecSQLScalar('PRAGMA user_version') = SchemaVersion then
     Exit;
   FDb.StartTransaction;
@@ -440,14 +485,61 @@ begin
   Result := FDb.ExecSQLScalar('SELECT last_insert_rowid()');
 end;
 
-function TStore.Notes(const ATarget, AKind: string): TArray<TNote>;
+function TStore.AddRule(const AText, AForbid, ARequire, AFiles: string): Int64;
+begin
+  // A pattern that cannot be read is refused now and not when a file is checked.
+  for var Pattern in [AForbid, ARequire] do
+    if Pattern <> '' then
+      try
+        TRegEx.IsMatch('', Pattern);
+      except
+        on E: ERegularExpressionError do
+          raise EArgumentException.CreateFmt('"%s" is no regular expression: %s', [Pattern, E.Message]);
+      end;
+  Result := AddNote('rule', '', AText);
+  FDb.ExecSQL('UPDATE notes SET forbid = ?, require = ?, files = ? WHERE id = ?', [AForbid, ARequire, AFiles, Result]);
+end;
+
+function TStore.AddGoal(const AText: string; AKeepGoing: Boolean): Int64;
+begin
+  Result := AddNote('goal', '', AText);
+  if AKeepGoing then
+    FDb.ExecSQL('UPDATE notes SET keep = 1 WHERE id = ?', [Result]);
+end;
+
+function TStore.Finish(AId: Int64): Boolean;
+begin
+  Result := FDb.ExecSQL('UPDATE notes SET done = ? WHERE id = ? AND kind IN (''goal'', ''task'')',
+    [FormatDateTime('yyyy-mm-dd hh:nn', Now), AId]) > 0;
+end;
+
+function TStore.State(const AKey: string): string;
+begin
+  var Data := Query('SELECT value FROM state WHERE key = ?', [AKey]);
+  try
+    if Data.Eof then
+      Result := ''
+    else
+      Result := Data.Fields[0].AsString;
+  finally
+    Data.Free;
+  end;
+end;
+
+procedure TStore.SetState(const AKey, AValue: string);
+begin
+  FDb.ExecSQL('INSERT OR REPLACE INTO state (key, value) VALUES (?, ?)', [AKey, AValue]);
+end;
+
+function TStore.Notes(const ATarget, AKind: string; AStale: Boolean): TArray<TNote>;
 var
   Data: TFDQuery;
   Item: TNote;
   Hash, Current: string;
 begin
   Result := nil;
-  Data := Query('SELECT id, kind, target, text, hash, created FROM notes WHERE (:t = '''' OR target = :t)' +
+  Data := Query('SELECT id, kind, target, text, hash, created, done, keep, forbid, require, files FROM notes' +
+    ' WHERE (:t = '''' OR target = :t)' +
     ' AND (:k = '''' OR kind = :k) ORDER BY id', [ATarget, AKind]);
   try
     while not Data.Eof do
@@ -458,8 +550,13 @@ begin
       Item.Text := Data.Fields[3].AsString;
       Hash := Data.Fields[4].AsString;
       Item.Created := Data.Fields[5].AsString;
+      Item.Done := Data.Fields[6].AsString;
+      Item.KeepGoing := Data.Fields[7].AsString = '1';
+      Item.Forbid := Data.Fields[8].AsString;
+      Item.Require := Data.Fields[9].AsString;
+      Item.Files := Data.Fields[10].AsString;
       Item.Stale := '';
-      if Item.Target <> '' then
+      if AStale and (Item.Target <> '') then
         if not TargetHash(Item.Target, Current) then
           Item.Stale := 'the target no longer exists'
         else if Current <> Hash then

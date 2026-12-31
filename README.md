@@ -237,17 +237,47 @@ implementations and extracting the selected lines are quick fixes (`Ctrl+.`).
 virtual, overriding and overloaded methods, methods with a comment, methods of classes that implement interfaces and
 everything that something refers to.
 
+## Goals, tasks and rules
+
+What has to survive a long session is kept in `.badger/index.db` of the project; a repository that does not ignore the
+folder gets an entry in `.git/info/exclude`.
+
+```
+badger goal "Importer reads every file" --keep-going
+badger task "Cover broken input"
+badger rule "No with statements" --forbid "\bwith\b.+\bdo\b"
+badger rule "Licence header" --require "SPDX-License-Identifier" --files "src\*.pas"
+badger rule "Comments are written in English"
+badger status
+badger check
+badger done 2
+```
+
+A rule with `--forbid` (a regular expression that no line may match) or `--require` (one that the file has to match)
+is checked; `--files` takes file masks separated by `;` and defaults to Pascal sources. `badger check` reports what
+breaks them and exits with 1, `badger changed` includes them for the changed files.
+
 ## Hooks of a coding agent
 
-`badger hook` reads the JSON of a hook event on standard input and answers with context for the agent:
+`badger hook` reads the JSON of a hook event on standard input and answers in the form that coding agents
+read:
 
 | Event | Answer |
 |---|---|
-| `SessionStart` | the commands, the notes of the project and open build errors |
-| `PostToolUse` of `Edit`, `Write`, `MultiEdit` | errors in the written Pascal file, found without a compiler |
+| `SessionStart` | the commands, goals, open tasks, rules, decisions and open build errors; also after a compaction |
+| `UserPromptSubmit` | the open goals and the next tasks |
+| `PreToolUse` of an editing tool | the rules for the file, once per session |
+| `PostToolUse` of an editing tool | errors in the written Pascal file, found without a compiler, and broken rules |
 | `PostToolUse` of a command | earlier solutions of compiler errors in its output |
+| `Stop` | with a `--keep-going` goal and open tasks, the request to go on |
 
-It stays silent outside Pascal projects and when there is nothing to report. A patch for `badger patch` consists of
-blocks of `<<<<`, the old lines, `====`, the new lines and `>>>>`; every old text has to occur exactly once.
-Only whole lines match. The encoding and the line break of each line are kept; a text that the encoding of the file
-cannot hold is refused.
+`Stop` never loops: a second attempt without a finished or a new task in between is let through. The hooks stay silent
+where there is nothing to report. A configuration entry for one event:
+
+```json
+{ "hooks": { "SessionStart": [ { "hooks": [ { "type": "command", "command": "C:/tools/badger.exe hook" } ] } ] } }
+```
+
+A patch for `badger patch` consists of blocks of `<<<<`, the old lines, `====`, the new lines and `>>>>`; every old
+text has to occur exactly once. Only whole lines match. The encoding and the line break of each line are kept; a text
+that the encoding of the file cannot hold is refused.

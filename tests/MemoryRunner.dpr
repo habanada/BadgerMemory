@@ -32,6 +32,8 @@ uses
   BadgerMemory.TypeRules in '..\src\index\BadgerMemory.TypeRules.pas',
   BadgerMemory.Lint in '..\src\index\BadgerMemory.Lint.pas',
   BadgerMemory.Store in '..\src\index\BadgerMemory.Store.pas',
+  BadgerMemory.Knowledge in '..\src\index\BadgerMemory.Knowledge.pas',
+  BadgerMemory.Hook in '..\src\BadgerMemory.Hook.pas',
   BadgerMemory.Check in '..\src\index\BadgerMemory.Check.pas',
   BadgerMemory.Coverage in '..\src\index\BadgerMemory.Coverage.pas',
   BadgerMemory.Tools in '..\src\BadgerMemory.Tools.pas',
@@ -41,7 +43,8 @@ uses
   BadgerMemory.Mcp in '..\src\server\BadgerMemory.Mcp.pas',
   MemoryTests in 'MemoryTests.pas',
   RecoveryTests in 'RecoveryTests.pas',
-  TypeRuleTests in 'TypeRuleTests.pas';
+  TypeRuleTests in 'TypeRuleTests.pas',
+  KnowledgeTests in 'KnowledgeTests.pas';
 
 var
   Runner: ITestRunner;

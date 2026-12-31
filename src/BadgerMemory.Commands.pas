@@ -68,6 +68,10 @@ type
     function Missing(const AFile: string; out AText: string): Boolean;
     // What stands at "file:line:column".
     function At(const APosition: string; out AText: string): Boolean;
+    // Goals, open tasks, rules and decisions.
+    function Status(out AText: string): Boolean;
+    // What breaks the rules of the project, in one file or in all sources.
+    function Check(const AFile: string; out AText: string): Boolean;
     function Notes(const ATarget, AKind: string; out AText: string): Boolean;
     function History(const AFilter: string; out AText: string): Boolean;
 
@@ -81,7 +85,8 @@ type
 implementation
 
 uses
-  System.IOUtils, System.StrUtils, System.Math, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports, BadgerMemory.Diagnose, BadgerMemory.Dfm, BadgerMemory.Refactor, BadgerMemory.Generate, BadgerMemory.Resolver, BadgerMemory.Model, BadgerMemory.Tools, System.RegularExpressions;
+  System.IOUtils, System.StrUtils, System.Math, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports, BadgerMemory.Diagnose, BadgerMemory.Dfm, BadgerMemory.Refactor, BadgerMemory.Generate, BadgerMemory.Resolver, BadgerMemory.Model, BadgerMemory.Tools, System.RegularExpressions,
+  BadgerMemory.Knowledge;
 
 const
   MaxTargets = 5;
@@ -940,6 +945,13 @@ begin
             Problem.Rule]));
         end;
       end;
+    if TFile.Exists(TPath.Combine(FRoot, '.badger\index.db')) then
+      for var Path in Files do
+        for var Violation in CheckRules(Store, Path) do
+        begin
+          Inc(Count);
+          Output.AppendLine(Describe(Store, Violation));
+        end;
     Output.AppendLine(Format('%d changed files, %d units that use them, %d findings', [Length(Files), Users, Count]));
     AText := Output.ToString;
   finally
@@ -1197,6 +1209,38 @@ begin
     AText := AText + Info.Documentation + #10;
 end;
 
+function TSession.Status(out AText: string): Boolean;
+begin
+  AText := Briefing(Store, True);
+  if AText = '' then
+    AText := 'nothing recorded'#10;
+  Result := True;
+end;
+
+function TSession.Check(const AFile: string; out AText: string): Boolean;
+var
+  Files: TArray<string>;
+begin
+  if AFile = '' then
+    Files := Workspace.RootFiles
+  else
+    Files := [FullPath(AFile)];
+  if (AFile <> '') and not TFile.Exists(Files[0]) then
+    raise EArgumentException.Create('no such file: ' + AFile);
+  var Output := TStringBuilder.Create;
+  try
+    for var FileName in Files do
+      for var Violation in CheckRules(Store, FileName) do
+        Output.Append(Describe(Store, Violation)).Append(#10);
+    AText := Output.ToString;
+  finally
+    Output.Free;
+  end;
+  if AText = '' then
+    AText := Format('%d files, no rule broken'#10, [Length(Files)]);
+  Result := True;
+end;
+
 function TSession.Notes(const ATarget, AKind: string; out AText: string): Boolean;
 var
   Item: TNote;
@@ -1204,7 +1248,11 @@ begin
   AText := '';
   for Item in Store.Notes(ATarget, AKind) do
     AText := AText + Format('#%d %s %s %s'#10'    %s'#10, [Item.Id, Item.Kind, Item.Created, Item.Target,
-      Item.Text]) + IfThen(Item.Stale <> '', '    stale: ' + Item.Stale + #10, '');
+      Item.Text]) + IfThen(Item.Stale <> '', '    stale: ' + Item.Stale + #10, '') +
+      IfThen(Item.Done <> '', '    done: ' + Item.Done + #10, '') +
+      IfThen(Item.Forbid <> '', '    forbidden: ' + Item.Forbid + #10, '') +
+      IfThen(Item.Require <> '', '    required: ' + Item.Require + #10, '') +
+      IfThen(Item.Files <> '', '    files: ' + Item.Files + #10, '');
   Result := AText <> '';
 end;
 

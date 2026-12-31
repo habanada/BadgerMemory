@@ -58,6 +58,12 @@ type
     function Api(const AName: string; out AText: string): Boolean;
     // Errors and findings of the files git reports as changed, and errors of the units that use them.
     function Changed(out AText: string): Boolean;
+    // Adds a unit to the uses clause of a file.
+    function AddUnit(const AFile, AUnit: string; AImplementation: Boolean; out AText: string): Boolean;
+    // Test units that reach the changed units, or those that declare a name, through their uses clauses.
+    function Tests(const AName: string; out AText: string): Boolean;
+    // Builds a project, keeps the errors in the history and names earlier solutions.
+    function Build(const AProject, APlatform, AConfig: string; AIde: Integer; out AText: string): Boolean;
     // Names of a file without a declaration, with the units that declare them.
     function Missing(const AFile: string; out AText: string): Boolean;
     // What stands at "file:line:column".
@@ -75,7 +81,7 @@ type
 implementation
 
 uses
-  System.IOUtils, System.StrUtils, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports, BadgerMemory.Diagnose, BadgerMemory.Refactor, BadgerMemory.Generate, Winapi.Windows, BadgerMemory.Resolver, BadgerMemory.Model;
+  System.IOUtils, System.StrUtils, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports, BadgerMemory.Diagnose, BadgerMemory.Refactor, BadgerMemory.Generate, BadgerMemory.Resolver, BadgerMemory.Model, BadgerMemory.Tools, System.RegularExpressions;
 
 const
   MaxTargets = 5;
@@ -856,47 +862,6 @@ begin
   end;
 end;
 
-// The lines a program writes; it gets no window and at most half a minute.
-function OutputOf(const ACommandLine, AFolder: string): TArray<string>;
-var
-  Startup: TStartupInfo;
-  Process: TProcessInformation;
-  Security: TSecurityAttributes;
-  Code: DWORD;
-begin
-  var FileName := TPath.GetTempFileName;
-  try
-    Security := Default(TSecurityAttributes);
-    Security.nLength := SizeOf(Security);
-    Security.bInheritHandle := True;
-    var Target := CreateFile(PChar(FileName), GENERIC_WRITE, FILE_SHARE_READ, @Security, CREATE_ALWAYS, 0, 0);
-    try
-      Startup := Default(TStartupInfo);
-      Startup.cb := SizeOf(Startup);
-      Startup.dwFlags := STARTF_USESTDHANDLES;
-      Startup.hStdOutput := Target;
-      var Line := ACommandLine;
-      UniqueString(Line);
-      if not CreateProcess(nil, PChar(Line), nil, nil, True, CREATE_NO_WINDOW, nil, PChar(AFolder), Startup,
-        Process) then
-        raise EArgumentException.Create('git cannot be started');
-      try
-        WaitForSingleObject(Process.hProcess, 30000);
-        if not GetExitCodeProcess(Process.hProcess, Code) or (Code <> 0) then
-          raise EArgumentException.Create('the folder is in no git repository');
-      finally
-        CloseHandle(Process.hThread);
-        CloseHandle(Process.hProcess);
-      end;
-    finally
-      CloseHandle(Target);
-    end;
-    Result := TFile.ReadAllLines(FileName, TEncoding.UTF8);
-  finally
-    System.SysUtils.DeleteFile(FileName);
-  end;
-end;
-
 function TSession.Changed(out AText: string): Boolean;
 var
   Output: TStringBuilder;
@@ -907,25 +872,7 @@ begin
   Output := TStringBuilder.Create;
   try
     try
-      var Top := OutputOf('git rev-parse --show-toplevel', FRoot);
-      var Folder := TPath.GetFullPath(Top[0].Replace('/', '\'));
-      Files := nil;
-      Names := nil;
-      for var Line in OutputOf('git -c core.quotepath=false status --porcelain -uall', FRoot) do
-      begin
-        var Name := Line.Substring(3).DeQuotedString('"');
-        // "old -> new" of a renamed file.
-        if Name.Contains(' -> ') then
-          Name := Name.Substring(Name.IndexOf(' -> ') + 4);
-        var Path := TPath.Combine(Folder, Name.Replace('/', '\'));
-        if TFile.Exists(Path) and MatchText(ExtractFileExt(Path), ['.pas', '.pp', '.dpr', '.dpk', '.lpr', '.dfm',
-          '.lfm']) then
-        begin
-          Files := Files + [Path];
-          if MatchText(ExtractFileExt(Path), ['.pas', '.pp']) then
-            Names := Names + [ChangeFileExt(ExtractFileName(Path), '')];
-        end;
-      end;
+      Files := ChangedSources(FRoot);
     except
       on E: EArgumentException do
       begin
@@ -933,6 +880,10 @@ begin
         Exit;
       end;
     end;
+    Names := nil;
+    for var Path in Files do
+      if MatchText(ExtractFileExt(Path), ['.pas', '.pp']) then
+        Names := Names + [ChangeFileExt(ExtractFileName(Path), '')];
     Count := 0;
     for var Path in Files do
       for var Finding in LintFile(FWorkspace, Path) do
@@ -967,6 +918,131 @@ begin
   finally
     Output.Free;
   end;
+end;
+
+function TSession.AddUnit(const AFile, AUnit: string; AImplementation: Boolean; out AText: string): Boolean;
+var
+  Changes: TArray<TChange>;
+begin
+  var Path := FullPath(AFile);
+  var Imports := TImports.Create(FWorkspace);
+  try
+    Changes := nil;
+    for var Edit in Imports.Edits(Path, AUnit, not AImplementation) do
+    begin
+      var Change := Default(TChange);
+      Change.FileName := Path;
+      Change.Line := Edit.Line;
+      Change.Col := Edit.Col;
+      Change.EndLine := Edit.EndLine;
+      Change.EndCol := Edit.EndCol;
+      Change.NewText := Edit.NewText;
+      Changes := Changes + [Change];
+    end;
+  finally
+    Imports.Free;
+  end;
+  Result := Changes <> nil;
+  if Result then
+  begin
+    AText := Preview(Changes);
+    ApplyChanges(Changes);
+  end
+  else
+    AText := '';
+end;
+
+function TSession.Tests(const AName: string; out AText: string): Boolean;
+var
+  Reached: TDictionary<string, Boolean>;
+  Output: TStringBuilder;
+  Count: Integer;
+begin
+  Result := True;
+  Reached := TDictionary<string, Boolean>.Create;
+  Output := TStringBuilder.Create;
+  try
+    if AName = '' then
+    begin
+      for var Path in ChangedSources(FRoot) do
+        Reached.AddOrSetValue(LowerCase(ChangeFileExt(ExtractFileName(Path), '')), True);
+    end
+    else
+    begin
+      for var Info in Targets(AName) do
+        Reached.AddOrSetValue(LowerCase(ChangeFileExt(ExtractFileName(Info.Declaration.FileName), '')), True);
+      if Reached.Count = 0 then
+        Exit(False);
+    end;
+    // Everything that uses a reached unit is reached as well.
+    var Grown := True;
+    while Grown do
+    begin
+      Grown := False;
+      for var Path in FWorkspace.RootFiles do
+      begin
+        var Model := FWorkspace.ModelOfFile(Path);
+        var Name := LowerCase(ChangeFileExt(ExtractFileName(Path), ''));
+        if (Model = nil) or Reached.ContainsKey(Name) then
+          Continue;
+        for var Used in Model.UsesInterface + Model.UsesImplementation do
+          if Reached.ContainsKey(LowerCase(Used)) then
+          begin
+            Reached.AddOrSetValue(Name, True);
+            Grown := True;
+            Break;
+          end;
+      end;
+    end;
+    Count := 0;
+    for var Path in FWorkspace.RootFiles do
+      if Reached.ContainsKey(LowerCase(ChangeFileExt(ExtractFileName(Path), ''))) then
+      begin
+        var Source := FWorkspace.TextOf(Path);
+        if ContainsText(Source, '[TestFixture') or ContainsText(Source, 'RegisterTestFixture') or
+          ContainsText(Source, 'class(TTestCase)') then
+        begin
+          Inc(Count);
+          Output.AppendLine(Relative(Path));
+        end;
+      end;
+    Output.AppendLine(Format('%d units reached, %d with tests', [Reached.Count, Count]));
+    AText := Output.ToString;
+  finally
+    Output.Free;
+    Reached.Free;
+  end;
+end;
+
+function TSession.Build(const AProject, APlatform, AConfig: string; AIde: Integer; out AText: string): Boolean;
+var
+  Lines: TArray<string>;
+  Added, Fixed: Integer;
+begin
+  var Code := BuildProject(FullPath(AProject), APlatform, AConfig, AIde, Lines);
+  Result := Code = 0;
+  var Log := string.Join(#10, Lines);
+  AText := Log + #10;
+  if Code > 1 then
+    Exit;
+  // A project that never failed gets no database.
+  if Result and not TFile.Exists(TPath.Combine(FRoot, '.badger\index.db')) then
+    Exit;
+  Store.ImportLog(Log, Added, Fixed);
+  if Fixed > 0 then
+    AText := AText + Format('%d earlier errors are gone'#10, [Fixed]);
+  var Seen: TArray<string> := nil;
+  for var Match in TRegEx.Matches(Log, '\b[EF]\d{4}\b') do
+    if not MatchText(Match.Value, Seen) then
+    begin
+      Seen := Seen + [Match.Value];
+      for var Entry in Store.Errors(Match.Value, 20) do
+        if Entry.Solution <> '' then
+        begin
+          AText := AText + Format('%s was solved before (#%d): %s'#10, [Match.Value, Entry.Id, Entry.Solution]);
+          Break;
+        end;
+    end;
 end;
 
 function TSession.Missing(const AFile: string; out AText: string): Boolean;

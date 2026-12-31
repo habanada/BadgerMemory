@@ -32,6 +32,7 @@ uses
   BadgerMemory.Store in '..\src\index\BadgerMemory.Store.pas',
   BadgerMemory.Check in '..\src\index\BadgerMemory.Check.pas',
   BadgerMemory.Coverage in '..\src\index\BadgerMemory.Coverage.pas',
+  BadgerMemory.Tools in '..\src\BadgerMemory.Tools.pas',
   BadgerMemory.Commands in '..\src\BadgerMemory.Commands.pas',
   BadgerMemory.Stdio in '..\src\server\BadgerMemory.Stdio.pas',
   BadgerMemory.Lsp in '..\src\server\BadgerMemory.Lsp.pas',

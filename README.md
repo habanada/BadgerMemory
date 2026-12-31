@@ -42,6 +42,11 @@ badger missing <file>                   unknown names and the units to add to th
 badger errors [path]                    compile errors found without the compiler
 badger api <type>                       what a class offers, inherited members included
 badger changed                          check the files changed in git and the units that use them
+badger tests [name]                     test units reached by the changed files or by a name
+badger uses <file> <unit>               add a unit (--implementation for the implementation section)
+badger patch <file> <patch>             exact replacements, encoding and line breaks kept
+badger build <file.dproj>               build in the IDE, record errors, name earlier solutions
+badger test <file.dproj>                build and run DUnitX tests, print totals and failures
 badger signature <name> "<parameters>"  change a parameter list in overrides and calls (--value, --apply)
 badger unused <file>                    units from which nothing is taken (--apply removes them)
 badger complete <file> [type]           implementations, property accessors, interface methods
@@ -107,7 +112,7 @@ Optional `initializationOptions`: `defines`, `libraryPaths`, `platform` (`Win32`
 
 Tools: `context`, `find`, `references`, `callers`, `callees`, `impact`, `hierarchy`, `dependencies`, `outline`,
 `at`, `lint`, `missing`, `change_signature`, `unused_units`, `complete_code`, `add_member`, `replace_routine`,
-`declare_variable`, `extract_method`, `remove_empty_methods`, `add_forwards`, `api`, `changed`, `note_add`, `notes`, `note_remove`, `error_history`, `error_solved`, `error_import`.
+`declare_variable`, `extract_method`, `remove_empty_methods`, `add_forwards`, `api`, `changed`, `tests`, `add_unit`, `patch`, `build_project`, `test_project`, `note_add`, `notes`, `note_remove`, `error_history`, `error_solved`, `error_import`.
 
 ## How a project is read
 
@@ -214,3 +219,16 @@ implementations and extracting the selected lines are quick fixes (`Ctrl+.`).
 `inherited` or `with`, and variables declared inside the lines that are used behind them. `empty` keeps published,
 virtual, overriding and overloaded methods, methods with a comment, methods of classes that implement interfaces and
 everything that something refers to.
+
+## Hooks of a coding agent
+
+`badger hook` reads the JSON of a hook event on standard input and answers with context for the agent:
+
+| Event | Answer |
+|---|---|
+| `SessionStart` | the commands, the notes of the project and open build errors |
+| `PostToolUse` of `Edit`, `Write`, `MultiEdit` | errors in the written Pascal file, found without a compiler |
+| `PostToolUse` of a command | earlier solutions of compiler errors in its output |
+
+It stays silent outside Pascal projects and when there is nothing to report. A patch for `badger patch` consists of
+blocks of `<<<<`, the old lines, `====`, the new lines and `>>>>`; every old text has to occur exactly once.

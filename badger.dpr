@@ -33,6 +33,8 @@ uses
   BadgerMemory.Store in 'src\index\BadgerMemory.Store.pas',
   BadgerMemory.Check in 'src\index\BadgerMemory.Check.pas',
   BadgerMemory.Coverage in 'src\index\BadgerMemory.Coverage.pas',
+  BadgerMemory.Tools in 'src\BadgerMemory.Tools.pas',
+  BadgerMemory.Hook in 'src\BadgerMemory.Hook.pas',
   BadgerMemory.Commands in 'src\BadgerMemory.Commands.pas',
   BadgerMemory.Stdio in 'src\server\BadgerMemory.Stdio.pas',
   BadgerMemory.Lsp in 'src\server\BadgerMemory.Lsp.pas',
@@ -64,6 +66,12 @@ const
     '  badger forward <file>          add missing forward declarations (--apply)'#10 +
     '  badger api <type>              what a class offers, inherited members included'#10 +
     '  badger changed                 check the changed files and the units that use them'#10 +
+    '  badger tests [name]            test units reached by the changed files or by a name'#10 +
+    '  badger uses <file> <unit> [--implementation]   add a unit to a uses clause'#10 +
+    '  badger patch <file> <patch>    exact replacements "<<<< old ==== new >>>>", "-" reads standard input'#10 +
+    '  badger build <file.dproj>      build in the IDE, record errors, name earlier solutions (--ide <pid>)'#10 +
+    '  badger test <file.dproj>       build and run DUnitX tests, print totals and failures'#10 +
+    '  badger hook                    answer to a hook of a coding agent on standard input'#10 +
     '  badger errors [path]           compile errors found without the compiler'#10 +
     '  badger missing <file>          unknown names and the units that declare them'#10 +
     'Memory'#10 +
@@ -93,6 +101,8 @@ var
   Depth: Integer = 3;
   Fpc: Boolean;
   Apply: Boolean;
+  InImplementation: Boolean;
+  Ide: Integer;
   Values: TStringList;
 
 procedure ReadArguments;
@@ -131,6 +141,10 @@ begin
       Config := Following
     else if Value = '--project' then
       Project := Following
+    else if Value = '--implementation' then
+      InImplementation := True
+    else if Value = '--ide' then
+      Ide := StrToInt(Following)
     else if Value = '--apply' then
       Apply := True
     else if Value = '--value' then
@@ -210,6 +224,19 @@ begin
         Found := Session.Generate(Command, Argument, Second, Third, Target, Apply, Text)
       else
         Found := Session.Generate(Command, Argument, Second, Third, '', Apply, Text);
+    end
+    else if Command = 'tests' then
+      Found := Session.Tests(Argument, Text)
+    else if Command = 'uses' then
+    begin
+      Need(Second);
+      Found := Session.AddUnit(Argument, Second, InImplementation, Text);
+    end
+    else if Command = 'build' then
+    begin
+      Need(Argument);
+      if not Session.Build(Argument, Platform, Config, Ide, Text) then
+        ExitCode := 1;
     end
     else if Command = 'api' then
       Found := Session.Api(Argument, Text)
@@ -309,6 +336,34 @@ var
 begin
   ReadArguments;
   Need(Command);
+  if Command = 'hook' then
+  begin
+    RunHook;
+    Exit;
+  end;
+  if Command = 'patch' then
+  begin
+    Need(Second);
+    var Patch := '';
+    if Second = '-' then
+      Patch := ReadStandardInput
+    else
+      Patch := TFile.ReadAllText(Second);
+    var Report: string;
+    if not PatchFile(TPath.GetFullPath(Argument), Patch, Report) then
+      ExitCode := 1;
+    Write(Report);
+    Exit;
+  end;
+  if Command = 'test' then
+  begin
+    Need(Argument);
+    var Report: string;
+    if not TestProject(Argument, Platform, Config, Ide, Report) then
+      ExitCode := 1;
+    Write(Report);
+    Exit;
+  end;
   if Command = 'parse' then
   begin
     Need(Argument);

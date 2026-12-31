@@ -15,7 +15,7 @@ implementation
 
 uses
   System.StrUtils, System.SysUtils, System.Classes, System.JSON, System.IOUtils, BadgerMemory.Stdio, BadgerMemory.Commands,
-  BadgerMemory.Features;
+  BadgerMemory.Features, BadgerMemory.Tools;
 
 type
   TToolInfo = record
@@ -23,7 +23,7 @@ type
   end;
 
 const
-  Tools: array[0..28] of TToolInfo = (
+  Tools: array[0..33] of TToolInfo = (
     (Name: 'context'; Description: 'Declaration and implementation of a type, method, routine or unit: only the ' +
      'relevant lines of the sources, with base types and attached notes.';
      Parameters: 'name:string:1:Name, "TFoo", "TFoo.Bar" or a unit name'),
@@ -80,6 +80,16 @@ const
      Parameters: 'name:string:1:Type name'),
     (Name: 'changed'; Description: 'Call after editing: errors of the changed files and of the units that use them.';
      Parameters: ''),
+    (Name: 'tests'; Description: 'Test units that reach the changed files, or a name, through their uses clauses.';
+     Parameters: 'name:string:0:Declaration, else the changed files'),
+    (Name: 'add_unit'; Description: 'Adds a unit to the uses clause of a file.';
+     Parameters: 'file:string:1:File path|unit:string:1:Unit name|implementation:integer:0:1 adds it to the implementation'),
+    (Name: 'patch'; Description: 'Replaces exact texts in a file, keeping encoding and line breaks. Each old text must ' +
+     'occur once.'; Parameters: 'file:string:1:File path|edits:string:1:Blocks of "<<<<", old, "====", new, ">>>>"'),
+    (Name: 'build_project'; Description: 'Builds a Delphi project in the running IDE, records the errors and names ' +
+     'earlier solutions.'; Parameters: 'project:string:1:The .dproj file'),
+    (Name: 'test_project'; Description: 'Builds and runs a DUnitX project; totals and failures only.';
+     Parameters: 'project:string:1:The .dproj file'),
     (Name: 'note_add'; Description: 'Records a note, an architecture decision or a project rule. A note about a ' +
      'symbol or file is marked stale when that source changes.';
      Parameters: 'text:string:1:The note|kind:string:0:note, decision or rule|target:string:0:Symbol or file'),
@@ -189,6 +199,16 @@ begin
     Found := ASession.Generate(Action, Arg('file'), Arg('name'), Arg('text'), Option,
       JsonInt(AArguments, 'apply', 0) = 1, Result);
   end
+  else if AName = 'tests' then
+    Found := ASession.Tests(Arg('name'), Result)
+  else if AName = 'add_unit' then
+    Found := ASession.AddUnit(Arg('file'), Arg('unit'), JsonInt(AArguments, 'implementation', 0) = 1, Result)
+  else if AName = 'patch' then
+    PatchFile(ASession.FullPath(Arg('file')), Arg('edits'), Result)
+  else if AName = 'build_project' then
+    ASession.Build(Arg('project'), '', '', 0, Result)
+  else if AName = 'test_project' then
+    TestProject(ASession.FullPath(Arg('project')), '', '', 0, Result)
   else if AName = 'api' then
     Found := ASession.Api(Arg('name'), Result)
   else if AName = 'changed' then

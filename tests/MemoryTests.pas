@@ -7,7 +7,7 @@ interface
 uses
   System.SysUtils, DUnitX.TestFramework, BadgerMemory.Ast, BadgerMemory.Parser, BadgerMemory.Preprocessor,
   BadgerMemory.Workspace, BadgerMemory.Features, BadgerMemory.Lint, BadgerMemory.Commands, BadgerMemory.Project,
-  BadgerMemory.Xml, BadgerMemory.Dcu;
+  BadgerMemory.Xml, BadgerMemory.Dcu, BadgerMemory.Imports, System.StrUtils, System.Generics.Defaults, System.Generics.Collections;
 
 type
   [TestFixture]
@@ -190,6 +190,8 @@ type
     procedure AnOverrideOfALibraryMethodIsNotRenamed;
     [Test]
     procedure ForwardedUpdatesAndNilledVariablesAreAccepted;
+    [Test]
+    procedure UnitsForUnknownNamesAreOffered;
   end;
 
   [TestFixture]
@@ -1389,6 +1391,85 @@ begin
       Rules := Rules + Finding.Rule + ':' + Finding.Line.ToString + ' ';
     Assert.AreEqual('update-without-finally:8 ', Rules);
   finally
+    Workspace.Free;
+  end;
+end;
+
+procedure TSettingsTests.UnitsForUnknownNamesAreOffered;
+var
+  Workspace: TWorkspace;
+  Imports: TImports;
+
+  // The text of a file after the changes for its first unknown name.
+  function Fixed(const AName, AExpectedUnit: string): string;
+  var
+    Missing: TArray<TMissingName>;
+    Units: TArray<string>;
+    Edits: TArray<TImportEdit>;
+    Lines_: TStringList;
+  begin
+    Missing := Imports.Unresolved(File_(AName));
+    Assert.IsTrue(Missing <> nil, 'no unknown name in ' + AName);
+    Units := Imports.UnitsFor(File_(AName), Missing[0]);
+    Assert.IsTrue(MatchText(AExpectedUnit, Units), AExpectedUnit + ' not offered: ' + string.Join(',', Units));
+    Edits := Imports.Edits(File_(AName), AExpectedUnit, Missing[0].InInterface);
+    Lines_ := TStringList.Create;
+    try
+      Lines_.LoadFromFile(File_(AName));
+      // From the back, so that positions stay valid.
+      TArray.Sort<TImportEdit>(Edits, TComparer<TImportEdit>.Construct(
+        function(const ALeft, ARight: TImportEdit): Integer
+        begin
+          Result := ARight.Line - ALeft.Line;
+          if Result = 0 then
+            Result := ARight.Col - ALeft.Col;
+        end));
+      for var Change in Edits do
+      begin
+        var Head := Copy(Lines_[Change.Line - 1], 1, Change.Col - 1);
+        var Tail := Copy(Lines_[Change.EndLine - 1], Change.EndCol, MaxInt);
+        for var I := Change.EndLine - 1 downto Change.Line do
+          Lines_.Delete(I);
+        Lines_[Change.Line - 1] := Head + Change.NewText + Tail;
+      end;
+      Result := Lines_.Text;
+    finally
+      Lines_.Free;
+    end;
+  end;
+
+begin
+  Put('Tools.pas', ['unit Tools;', 'interface', 'type', '  TTone = (toneLow, toneHigh);',
+    '  THelper<T> = class', '  end;', 'function Twice(A: Integer): Integer;', 'implementation',
+    'function Twice(A: Integer): Integer;', 'begin', '  Result := A * 2;', 'end;', 'end.']);
+  Put('Plain.pas', ['unit Plain;', 'interface', 'implementation', 'procedure Run;', 'begin', '  Twice(1);', 'end;',
+    'end.']);
+  Put('Listed.pas', ['unit Listed;', 'interface', 'uses System.SysUtils;', 'implementation',
+    'uses System.Classes, Tools;', 'procedure Run;', 'begin', '  var T := toneHigh;', 'end;', 'end.']);
+  Put('Moved.pas', ['unit Moved;', 'interface', 'var Value: TTone;', 'implementation',
+    'uses Tools, System.SysUtils;', 'end.']);
+  Put('Extra.pas', ['unit Extra;', 'interface', 'type', '  TCount = record helper for Integer',
+    '    function Doubled: Integer;', '  end;', 'implementation', 'function TCount.Doubled: Integer;', 'begin',
+    '  Result := Self * 2;', 'end;', 'end.']);
+  Put('Helped.pas', ['unit Helped;', 'interface', 'implementation', 'procedure Run(A: Integer);', 'begin',
+    '  A.Doubled;', 'end;', 'end.']);
+  Put('Flat.pas', ['unit Flat;', 'interface', 'type', '  TBox = class', '  end;', 'implementation', 'end.']);
+  Put('Typed.pas', ['unit Typed;', 'interface', 'type', '  TBox<T> = class', '  end;', 'implementation', 'end.']);
+  Put('Boxed.pas', ['unit Boxed;', 'interface', 'implementation', 'var Value: TBox<Integer>;', 'end.']);
+  Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  Imports := TImports.Create(Workspace);
+  try
+    Assert.Contains(Fixed('Plain.pas', 'Tools'), 'implementation' + sLineBreak + sLineBreak + 'uses' + sLineBreak +
+      '  Tools;');
+    Assert.IsTrue(Imports.Unresolved(File_('Listed.pas')) = nil, 'a used unit is enough');
+    Assert.Contains(Fixed('Helped.pas', 'Extra'), '  Extra;');
+    var Missing := Imports.Unresolved(File_('Boxed.pas'));
+    Assert.AreEqual('Typed', string.Join(',', Imports.UnitsFor(File_('Boxed.pas'), Missing[0])));
+    var Text := Fixed('Moved.pas', 'Tools');
+    Assert.Contains(Text, 'interface' + sLineBreak + sLineBreak + 'uses' + sLineBreak + '  Tools;');
+    Assert.Contains(Text, 'uses System.SysUtils;');
+  finally
+    Imports.Free;
     Workspace.Free;
   end;
 end;

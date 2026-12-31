@@ -46,6 +46,8 @@ type
     function Dependencies(const AUnit: string; out AText: string): Boolean;
     function Outline(const AFile: string; out AText: string): Boolean;
     function Lint(const APath: string; out AText: string): Boolean;
+    // Names of a file without a declaration, with the units that declare them.
+    function Missing(const AFile: string; out AText: string): Boolean;
     // What stands at "file:line:column".
     function At(const APosition: string; out AText: string): Boolean;
     function Notes(const ATarget, AKind: string; out AText: string): Boolean;
@@ -61,7 +63,7 @@ type
 implementation
 
 uses
-  System.IOUtils, System.StrUtils, BadgerMemory.Lint, BadgerMemory.Files;
+  System.IOUtils, System.StrUtils, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports;
 
 const
   MaxTargets = 5;
@@ -611,6 +613,43 @@ begin
     Result := True;
   finally
     Output.Free;
+  end;
+end;
+
+function TSession.Missing(const AFile: string; out AText: string): Boolean;
+var
+  Imports: TImports;
+  Output: TStringBuilder;
+  Seen: TDictionary<string, Boolean>;
+begin
+  var Path := FullPath(AFile);
+  if not TFile.Exists(Path) then
+    Exit(False);
+  Imports := TImports.Create(FWorkspace);
+  Output := TStringBuilder.Create;
+  Seen := TDictionary<string, Boolean>.Create;
+  try
+    for var Item in Imports.Unresolved(Path) do
+    begin
+      var Key := LowerCase(Item.Name) + BoolToStr(Item.InInterface);
+      if Seen.ContainsKey(Key) then
+        Continue;
+      Seen.Add(Key, True);
+      var Units := Imports.UnitsFor(Path, Item);
+      if Units <> nil then
+        Output.AppendLine(Format('%d:%d  %s  add to the %s uses clause one of: %s', [Item.Line, Item.Col, Item.Name,
+          IfThen(Item.InInterface, 'interface', 'implementation'), string.Join(', ', Units)]))
+      else if not Item.Member then
+        Output.AppendLine(Format('%d:%d  %s  unknown', [Item.Line, Item.Col, Item.Name]));
+    end;
+    if Output.Length = 0 then
+      Output.AppendLine('every name has a declaration');
+    AText := Output.ToString;
+    Result := True;
+  finally
+    Seen.Free;
+    Output.Free;
+    Imports.Free;
   end;
 end;
 

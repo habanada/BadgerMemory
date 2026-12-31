@@ -15,7 +15,7 @@ implementation
 uses
   System.SysUtils, System.Classes, System.JSON, System.IOUtils, System.Generics.Collections, System.NetEncoding, System.StrUtils,
   BadgerMemory.Stdio, BadgerMemory.Workspace, BadgerMemory.Features, BadgerMemory.Lint, BadgerMemory.Model,
-  BadgerMemory.Resolver, BadgerMemory.Ast, BadgerMemory.Dfm;
+  BadgerMemory.Resolver, BadgerMemory.Ast, BadgerMemory.Dfm, BadgerMemory.Imports;
 
 const
   TokenTypes: array[0..12] of string = ('namespace', 'type', 'class', 'interface', 'struct', 'enum', 'enumMember',
@@ -33,6 +33,7 @@ type
     FStdio: TStdio;
     FWorkspace: TWorkspace;
     FFeatures: TFeatures;
+    FImports: TImports;
     FOpen: TDictionary<string, string>;    // lower case path -> uri of the client
     FFolders: TArray<string>;              // workspace folders, the first one holds the project
     FOptions: TJSONObject;                 // initialization options of the client
@@ -64,6 +65,7 @@ type
     function DocumentSymbols(AParams: TJSONObject): TJSONValue;
     function WorkspaceSymbols(AParams: TJSONObject): TJSONValue;
     function Rename(AParams: TJSONObject): TJSONValue;
+    function CodeActions(AParams: TJSONObject): TJSONValue;
     function PrepareRename(AParams: TJSONObject): TJSONValue;
     function Folding(AParams: TJSONObject): TJSONValue;
     function SemanticTokens(AParams: TJSONObject): TJSONValue;
@@ -131,6 +133,7 @@ end;
 
 destructor TLanguageServer.Destroy;
 begin
+  FImports.Free;
   FFeatures.Free;
   FWorkspace.Free;
   FOptions.Free;
@@ -259,7 +262,7 @@ begin
   // A form file knows its names, but it is no Pascal source.
   if IsFormFile(PathOfUri(JsonString(JsonObject(AParams, 'textDocument'), 'uri'))) and
     MatchText(AMethod, ['textDocument/completion', 'textDocument/signatureHelp', 'textDocument/documentSymbol',
-    'textDocument/foldingRange', 'textDocument/semanticTokens/full']) then
+    'textDocument/foldingRange', 'textDocument/semanticTokens/full', 'textDocument/codeAction']) then
     Exit(TJSONNull.Create);
   if AMethod = 'textDocument/hover' then
     Result := Hover(AParams)
@@ -283,6 +286,8 @@ begin
     Result := DocumentSymbols(AParams)
   else if AMethod = 'workspace/symbol' then
     Result := WorkspaceSymbols(AParams)
+  else if AMethod = 'textDocument/codeAction' then
+    Result := CodeActions(AParams)
   else if AMethod = 'textDocument/rename' then
     Result := Rename(AParams)
   else if AMethod = 'textDocument/prepareRename' then
@@ -351,7 +356,7 @@ begin
   Capabilities.AddPair('positionEncoding', 'utf-16');
   for Name in ['hoverProvider', 'definitionProvider', 'declarationProvider', 'implementationProvider',
     'typeDefinitionProvider', 'referencesProvider', 'documentHighlightProvider', 'documentSymbolProvider',
-    'workspaceSymbolProvider', 'foldingRangeProvider', 'callHierarchyProvider', 'typeHierarchyProvider'] do
+    'workspaceSymbolProvider', 'codeActionProvider', 'foldingRangeProvider', 'callHierarchyProvider', 'typeHierarchyProvider'] do
     Capabilities.AddPair(Name, TJSONBool.Create(True));
   Provider := TJSONObject.Create;
   Provider.AddPair('triggerCharacters', Strings(['.']));
@@ -404,10 +409,12 @@ begin
     if FWorkspace <> nil then
       for Pair in FOpen do
         Texts.Add(PathOfUri(Pair.Value), FWorkspace.TextOf(PathOfUri(Pair.Value)));
+    FreeAndNil(FImports);
     FreeAndNil(FFeatures);
     FreeAndNil(FWorkspace);
     FWorkspace := TWorkspace.Create(Settings);
     FFeatures := TFeatures.Create(FWorkspace);
+  FImports := TImports.Create(FWorkspace);
     for Pair in Texts do
       FWorkspace.SetOverlay(Pair.Key, Pair.Value);
     Writeln(ErrOutput, Format('project settings: %s %s, %d project files, defines %s', [Settings.Platform,
@@ -906,6 +913,66 @@ begin
     Result := Range(Line, Start, Length(Info.Name));
   finally
     Lines.Free;
+  end;
+end;
+
+// Quick fixes: the units that declare an unknown name in the range.
+function TLanguageServer.CodeActions(AParams: TJSONObject): TJSONValue;
+
+  function Place(ALine, ACol: Integer): TJSONObject;
+  begin
+    Result := TJSONObject.Create;
+    Result.AddPair('line', TJSONNumber.Create(ALine - 1));
+    Result.AddPair('character', TJSONNumber.Create(ACol - 1));
+  end;
+
+var
+  List: TJSONArray;
+begin
+  List := TJSONArray.Create;
+  Result := List;
+  var Address := JsonString(JsonObject(AParams, 'textDocument'), 'uri');
+  var Path := PathOfUri(Address);
+  var Wanted := JsonObject(AParams, 'range');
+  var From := JsonObject(Wanted, 'start');
+  var Upto := JsonObject(Wanted, 'end');
+  var FirstLine := JsonInt(From, 'line', 0) + 1;
+  var FirstCol := JsonInt(From, 'character', 0) + 1;
+  var LastLine := JsonInt(Upto, 'line', 0) + 1;
+  var LastCol := JsonInt(Upto, 'character', 0) + 1;
+  var Offered := '';
+  for var Item in FImports.Unresolved(Path) do
+  begin
+    if (Item.Line < FirstLine) or (Item.Line > LastLine) or
+      (Item.Line = FirstLine) and (Item.Col + Item.Len < FirstCol) or
+      (Item.Line = LastLine) and (Item.Col > LastCol) then
+      Continue;
+    for var UnitName in FImports.UnitsFor(Path, Item) do
+    begin
+      if Offered.Contains('|' + UnitName + '|') then
+        Continue;
+      Offered := Offered + '|' + UnitName + '|';
+      var Edits := TJSONArray.Create;
+      for var Change in FImports.Edits(Path, UnitName, Item.InInterface) do
+      begin
+        var Span := TJSONObject.Create;
+        Span.AddPair('start', Place(Change.Line, Change.Col));
+        Span.AddPair('end', Place(Change.EndLine, Change.EndCol));
+        var Edit := TJSONObject.Create;
+        Edit.AddPair('range', Span);
+        Edit.AddPair('newText', Change.NewText);
+        Edits.AddElement(Edit);
+      end;
+      var Changes := TJSONObject.Create;
+      Changes.AddPair(Address, Edits);
+      var Work := TJSONObject.Create;
+      Work.AddPair('changes', Changes);
+      var Action := TJSONObject.Create;
+      Action.AddPair('title', Format('Add %s to uses (%s)', [UnitName, Item.Name]));
+      Action.AddPair('kind', 'quickfix');
+      Action.AddPair('edit', Work);
+      List.AddElement(Action);
+    end;
   end;
 end;
 

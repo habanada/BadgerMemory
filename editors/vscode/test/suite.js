@@ -293,6 +293,27 @@ async function run() {
         return found[0].message;
     });
 
+    await test('a quick fix adds the missing unit', async () => {
+        await vscode.window.showTextDocument(report, { preview: false });
+        const remove = new vscode.WorkspaceEdit();
+        const listed = at(report, 'System.Generics.Collections,');
+        remove.delete(report.uri, new vscode.Range(listed, at(report, 'Shapes in')));
+        assert.ok(await vscode.workspace.applyEdit(remove));
+        const place = at(report, 'TObjectList<TShape>', 1);
+        const actions = await until('quick fix', async () => {
+            const found = await execute('vscode.executeCodeActionProvider', report.uri,
+                new vscode.Range(place, place));
+            return found.length && found;
+        });
+        const titles = actions.map(action => action.title);
+        const wanted = actions.find(action => action.title.startsWith('Add System.Generics.Collections'));
+        assert.ok(wanted, titles.join());
+        assert.ok(await vscode.workspace.applyEdit(wanted.edit));
+        assert.match(report.getText(), /System\.Generics\.Collections;/);
+        await execute('workbench.action.files.revert');
+        return titles.join('; ');
+    });
+
     await test('compiler messages are placed at the name they quote', async () => {
         const { toDiagnostics, chooseProject } = require('../compiler');
         const found = toDiagnostics({ projects: [{ diagnostics: [

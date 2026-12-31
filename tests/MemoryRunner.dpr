@@ -19,6 +19,7 @@ uses
   BadgerMemory.Xml in '..\src\index\BadgerMemory.Xml.pas',
   BadgerMemory.Project in '..\src\index\BadgerMemory.Project.pas',
   BadgerMemory.Dfm in '..\src\index\BadgerMemory.Dfm.pas',
+  BadgerMemory.Imports in '..\src\index\BadgerMemory.Imports.pas',
   BadgerMemory.Forms in '..\src\index\BadgerMemory.Forms.pas',
   BadgerMemory.Dcu in '..\src\index\BadgerMemory.Dcu.pas',
   BadgerMemory.Workspace in '..\src\index\BadgerMemory.Workspace.pas',

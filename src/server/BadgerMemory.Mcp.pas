@@ -23,7 +23,7 @@ type
   end;
 
 const
-  Tools: array[0..16] of TToolInfo = (
+  Tools: array[0..17] of TToolInfo = (
     (Name: 'context'; Description: 'Declaration and implementation of a type, method, routine or unit: only the ' +
      'relevant lines of the sources, with base types and attached notes.';
      Parameters: 'name:string:1:Name, "TFoo", "TFoo.Bar" or a unit name'),
@@ -47,6 +47,8 @@ const
      Parameters: 'position:string:1:file:line:column, one based'),
     (Name: 'lint'; Description: 'Syntax errors and Delphi mistakes of a file, a folder or the whole project.';
      Parameters: 'path:string:0:File or folder; empty for the project'),
+    (Name: 'missing'; Description: 'Names of a file without a declaration and the units to add to its uses clause.';
+     Parameters: 'file:string:1:File path'),
     (Name: 'note_add'; Description: 'Records a note, an architecture decision or a project rule. A note about a ' +
      'symbol or file is marked stale when that source changes.';
      Parameters: 'text:string:1:The note|kind:string:0:note, decision or rule|target:string:0:Symbol or file'),
@@ -128,6 +130,8 @@ begin
     Found := ASession.At(Arg('position'), Result)
   else if AName = 'lint' then
     Found := ASession.Lint(Arg('path'), Result)
+  else if AName = 'missing' then
+    Found := ASession.Missing(Arg('file'), Result)
   else if AName = 'note_add' then
   begin
     Kind := Arg('kind');

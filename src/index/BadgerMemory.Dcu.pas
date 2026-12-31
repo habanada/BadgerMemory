@@ -11,8 +11,8 @@ interface
 // The decompiler named by the environment variable BADGER_DCU_TOOL or lying beside this program, else empty.
 function DefaultDcuTool: string;
 // The interface of a .dcu file as a unit in the cache; empty if it cannot be produced. The result is kept until
-// the .dcu file or the decompiler changes.
-function DcuInterface(const ATool, ADcu: string): string;
+// the .dcu file or the decompiler changes. With ACachedOnly nothing is produced.
+function DcuInterface(const ATool, ADcu: string; ACachedOnly: Boolean = False): string;
 // The output of the decompiler without what is no Pascal.
 function CleanDcuText(const AText: string): string;
 
@@ -272,7 +272,7 @@ begin
       Data.ftLastWriteTime.dwLowDateTime]);
 end;
 
-function DcuInterface(const ATool, ADcu: string): string;
+function DcuInterface(const ATool, ADcu: string; ACachedOnly: Boolean): string;
 var
   Folder, Raw, Failed: string;
   Key: UInt32;
@@ -291,6 +291,8 @@ begin
     Result := TPath.Combine(Folder, ChangeFileExt(ExtractFileName(ADcu), '.pas'));
     if TFile.Exists(Result) then
       Exit;
+    if ACachedOnly then
+      Exit('');
     Failed := ChangeFileExt(Result, '.failed');
     if TFile.Exists(Failed) then
       Exit('');

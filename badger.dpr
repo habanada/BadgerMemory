@@ -18,6 +18,7 @@ uses
   BadgerMemory.Project in 'src\index\BadgerMemory.Project.pas',
   BadgerMemory.Model in 'src\index\BadgerMemory.Model.pas',
   BadgerMemory.Dfm in 'src\index\BadgerMemory.Dfm.pas',
+  BadgerMemory.Imports in 'src\index\BadgerMemory.Imports.pas',
   BadgerMemory.Forms in 'src\index\BadgerMemory.Forms.pas',
   BadgerMemory.Dcu in 'src\index\BadgerMemory.Dcu.pas',
   BadgerMemory.Workspace in 'src\index\BadgerMemory.Workspace.pas',
@@ -47,6 +48,7 @@ const
     '  badger at <file:line:column>   what a name stands for'#10 +
     '  badger lint [<path>]           syntax errors and common mistakes'#10 +
     '  badger settings                project settings that are applied'#10 +
+    '  badger missing <file>          unknown names and the units that declare them'#10 +
     'Memory'#10 +
     '  badger index [<folder>]        create or update the index'#10 +
     '  badger note|decision|rule <text> [--target <name|file>]'#10 +
@@ -164,6 +166,8 @@ begin
       Found := Session.History(Argument, Text)
     else if Command = 'settings' then
       Found := Session.Settings(Text)
+    else if Command = 'missing' then
+      Found := Session.Missing(Argument, Text)
     else if Command = 'lint' then
       Found := Session.Lint(Argument, Text)
     else

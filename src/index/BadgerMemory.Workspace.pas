@@ -67,6 +67,8 @@ type
     function FileOfUnit(const AName: string): string;
     // Every unit that a uses clause could name.
     function UnitNames: TArray<string>;
+    // The files of the units that can be read now: sources and compiled units whose interface is in the cache.
+    function SourceUnits: TArray<string>;
     // The model of a file, up to date; nil if the file cannot be read.
     function ModelOfFile(const AFile: string): TUnitModel;
     // As ModelOfFile, with the syntax tree present, also for a library unit.
@@ -487,6 +489,27 @@ begin
     Result := DcuInterface(FSettings.DcuTool, Dcu);
     // Also an empty result is kept, so that a unit that cannot be read is tried once.
     FByName.AddOrSetValue(Key, Result);
+  end;
+end;
+
+function TWorkspace.SourceUnits: TArray<string>;
+begin
+  Scan;
+  var Files := TList<string>.Create;
+  try
+    for var Item in FByName.Values do
+      if Item <> '' then
+        Files.Add(Item);
+    for var Pair in FDcus do
+      if not FByName.ContainsKey(Pair.Key) then
+      begin
+        var Cached := DcuInterface(FSettings.DcuTool, Pair.Value, True);
+        if Cached <> '' then
+          Files.Add(Cached);
+      end;
+    Result := Files.ToArray;
+  finally
+    Files.Free;
   end;
 end;
 

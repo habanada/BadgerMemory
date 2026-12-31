@@ -2,7 +2,8 @@
 
 Delphi and FreePascal support through the language server `badger lsp`: definition, declaration,
 implementation, references, completion, signature help, hover, rename, outline, workspace symbols, semantic
-colouring, call and type hierarchy, syntax errors while typing and rule findings on open and save.
+colouring, call and type hierarchy, syntax errors while typing and rule findings on open and save. On a name without a declaration, the quick fix
+(`Ctrl+.`) adds the unit that declares it to the uses clause.
 
 Form files (`.dfm`, `.fmx`, `.lfm`) take part: definition, hover, references and rename work from a form and reach
 into it, and missing event handlers are reported.

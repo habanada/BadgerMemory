@@ -72,6 +72,7 @@ type
     FArgumentTypes: TArray<TVal>;   // of the call whose routine is being looked up
     FTypeDepth: Integer;       // recursion through type declarations
     FOnUnresolved: TProc<TNode>;
+    FOnUnknownMember: TProc<TNode>;
     // Position of a requested context
     FWantLine, FWantCol: Integer;
     FContext: TContext;
@@ -155,6 +156,8 @@ type
     class function IsIntrinsic(const AName: string): Boolean; static;
     // Called for every name of a walk that has no declaration and is no intrinsic.
     property OnUnresolved: TProc<TNode> read FOnUnresolved write FOnUnresolved;
+    // Called for a member of a built-in type that nothing declares; only a helper could.
+    property OnUnknownMember: TProc<TNode> read FOnUnknownMember write FOnUnknownMember;
   end;
 
 implementation
@@ -1989,7 +1992,9 @@ begin
       Exit(Base);
     // Members of an unknown type say nothing about the name.
     if (Base.Kind in [vtInstance, vtMeta, vtUnit]) then
-      Miss(ANode);
+      Miss(ANode)
+    else if (Base.Kind = vtBuiltin) and Assigned(FOnUnknownMember) then
+      FOnUnknownMember(ANode);
     Exit(nil);
   end;
   // A constructor called on a class gives an instance of that class, not of the declaring one.

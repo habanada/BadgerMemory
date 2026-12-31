@@ -38,6 +38,7 @@ badger outline NativePE.Loader
 badger at src\Main.pas:120:14           what the name at a position stands for
 badger lint [<file or folder>]
 badger settings                         project settings that are applied
+badger missing <file>                   unknown names and the units to add to the uses clause
 badger dcu <file or folder>             interface of compiled units
 
 badger index [<folder>]
@@ -73,6 +74,7 @@ there is an extension in [editors/vscode](editors/vscode/README.md); other edito
 | Editing | completion, signature help, hover with XML documentation, rename with prepare |
 | Structure | document symbols, workspace symbols, folding ranges, semantic tokens |
 | Hierarchies | call hierarchy, type hierarchy |
+| Quick fix | add the unit that declares an unknown name to the uses clause |
 | Diagnostics | syntax errors while typing; rule findings on open and save; form findings |
 
 Optional `initializationOptions`: `defines`, `libraryPaths`, `platform` (`Win32` or `Win64`), `configuration`,
@@ -92,7 +94,7 @@ Optional `initializationOptions`: `defines`, `libraryPaths`, `platform` (`Win32`
 ```
 
 Tools: `context`, `find`, `references`, `callers`, `callees`, `impact`, `hierarchy`, `dependencies`, `outline`,
-`at`, `lint`, `note_add`, `notes`, `note_remove`, `error_history`, `error_solved`, `error_import`.
+`at`, `lint`, `missing`, `note_add`, `notes`, `note_remove`, `error_history`, `error_solved`, `error_import`.
 
 ## How a project is read
 

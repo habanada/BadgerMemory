@@ -62,6 +62,8 @@ const
     '  badger extract <file> <from-to> <name> (--apply)'#10 +
     '  badger empty <file>            remove methods that do nothing (--apply)'#10 +
     '  badger forward <file>          add missing forward declarations (--apply)'#10 +
+    '  badger api <type>              what a class offers, inherited members included'#10 +
+    '  badger changed                 check the changed files and the units that use them'#10 +
     '  badger errors [path]           compile errors found without the compiler'#10 +
     '  badger missing <file>          unknown names and the units that declare them'#10 +
     'Memory'#10 +
@@ -209,6 +211,10 @@ begin
       else
         Found := Session.Generate(Command, Argument, Second, Third, '', Apply, Text);
     end
+    else if Command = 'api' then
+      Found := Session.Api(Argument, Text)
+    else if Command = 'changed' then
+      Found := Session.Changed(Text)
     else if Command = 'errors' then
       Found := Session.Errors(Argument, Text)
     else if Command = 'missing' then

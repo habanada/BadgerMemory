@@ -40,6 +40,8 @@ badger lint [<file or folder>]
 badger settings                         project settings that are applied
 badger missing <file>                   unknown names and the units to add to the uses clause
 badger errors [path]                    compile errors found without the compiler
+badger api <type>                       what a class offers, inherited members included
+badger changed                          check the files changed in git and the units that use them
 badger signature <name> "<parameters>"  change a parameter list in overrides and calls (--value, --apply)
 badger unused <file>                    units from which nothing is taken (--apply removes them)
 badger complete <file> [type]           implementations, property accessors, interface methods
@@ -105,7 +107,7 @@ Optional `initializationOptions`: `defines`, `libraryPaths`, `platform` (`Win32`
 
 Tools: `context`, `find`, `references`, `callers`, `callees`, `impact`, `hierarchy`, `dependencies`, `outline`,
 `at`, `lint`, `missing`, `change_signature`, `unused_units`, `complete_code`, `add_member`, `replace_routine`,
-`declare_variable`, `extract_method`, `remove_empty_methods`, `add_forwards`, `note_add`, `notes`, `note_remove`, `error_history`, `error_solved`, `error_import`.
+`declare_variable`, `extract_method`, `remove_empty_methods`, `add_forwards`, `api`, `changed`, `note_add`, `notes`, `note_remove`, `error_history`, `error_solved`, `error_import`.
 
 ## How a project is read
 

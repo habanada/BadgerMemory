@@ -23,7 +23,7 @@ type
   end;
 
 const
-  Tools: array[0..26] of TToolInfo = (
+  Tools: array[0..28] of TToolInfo = (
     (Name: 'context'; Description: 'Declaration and implementation of a type, method, routine or unit: only the ' +
      'relevant lines of the sources, with base types and attached notes.';
      Parameters: 'name:string:1:Name, "TFoo", "TFoo.Bar" or a unit name'),
@@ -76,6 +76,10 @@ const
     (Name: 'add_forwards'; Description: 'Adds missing forward declarations of classes. Writes only with apply=1.';
      Parameters: 'file:string:1:File path|' +
      'apply:integer:0:1 writes the file'),
+    (Name: 'api'; Description: 'What a class or interface offers, inherited members included; no file needs reading.';
+     Parameters: 'name:string:1:Type name'),
+    (Name: 'changed'; Description: 'Call after editing: errors of the changed files and of the units that use them.';
+     Parameters: ''),
     (Name: 'note_add'; Description: 'Records a note, an architecture decision or a project rule. A note about a ' +
      'symbol or file is marked stale when that source changes.';
      Parameters: 'text:string:1:The note|kind:string:0:note, decision or rule|target:string:0:Symbol or file'),
@@ -185,6 +189,10 @@ begin
     Found := ASession.Generate(Action, Arg('file'), Arg('name'), Arg('text'), Option,
       JsonInt(AArguments, 'apply', 0) = 1, Result);
   end
+  else if AName = 'api' then
+    Found := ASession.Api(Arg('name'), Result)
+  else if AName = 'changed' then
+    Found := ASession.Changed(Result)
   else if AName = 'note_add' then
   begin
     Kind := Arg('kind');

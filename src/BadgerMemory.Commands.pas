@@ -1,4 +1,4 @@
-{
+﻿{
   SPDX-FileCopyrightText: 2026 Selahattin Erkoc
   SPDX-License-Identifier: MIT
 }
@@ -54,6 +54,10 @@ type
     function Unused(const AFile: string; AApply: Boolean; out AText: string): Boolean;
     // Writes code from declarations and uses; AAction names what. Without AApply only the changes are shown.
     function Generate(const AAction, AFile, AName, AText, AOption: string; AApply: Boolean; out AResult: string): Boolean;
+    // What a type offers, inherited members included; private ones and those of TObject are left out.
+    function Api(const AName: string; out AText: string): Boolean;
+    // Errors and findings of the files git reports as changed, and errors of the units that use them.
+    function Changed(out AText: string): Boolean;
     // Names of a file without a declaration, with the units that declare them.
     function Missing(const AFile: string; out AText: string): Boolean;
     // What stands at "file:line:column".
@@ -71,7 +75,7 @@ type
 implementation
 
 uses
-  System.IOUtils, System.StrUtils, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports, BadgerMemory.Diagnose, BadgerMemory.Refactor, BadgerMemory.Generate;
+  System.IOUtils, System.StrUtils, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports, BadgerMemory.Diagnose, BadgerMemory.Refactor, BadgerMemory.Generate, Winapi.Windows, BadgerMemory.Resolver, BadgerMemory.Model;
 
 const
   MaxTargets = 5;
@@ -784,6 +788,184 @@ begin
   except
     on E: EArgumentException do
       AResult := 'refused: ' + E.Message + #10;
+  end;
+end;
+
+function TSession.Api(const AName: string; out AText: string): Boolean;
+var
+  Resolver: TResolver;
+  Output: TStringBuilder;
+  Seen: TDictionary<string, Boolean>;
+begin
+  var Found := Targets(AName);
+  var Declared: TSymbol := nil;
+  for var Info in Found do
+    if Declared = nil then
+    begin
+      var Model := FWorkspace.ModelOfFile(Info.Declaration.FileName);
+      if Model <> nil then
+        for var Symbol in Model.Symbols do
+          if (Symbol.Kind in [skClass, skRecord, skInterface, skObject, skHelper]) and
+            (Symbol.Line = Info.Declaration.Line) and SameText(Symbol.Name, Info.Name) then
+            Declared := Symbol;
+    end;
+  if Declared = nil then
+    Exit(False);
+  Resolver := TResolver.Create(FWorkspace);
+  Output := TStringBuilder.Create;
+  Seen := TDictionary<string, Boolean>.Create;
+  try
+    // Ancestors of the libraries have hundreds of members; they are named and can be asked for.
+    var Library_: TArray<string> := nil;
+    for var Part in [Declared] + Resolver.Ancestors(Declared) do
+    begin
+      if MatchText(Part.Name, ['TObject', 'IInterface', 'IUnknown']) or (Part.Members = nil) then
+        Continue;
+      if (Part <> Declared) and not Part.Owner.FileName.StartsWith(FRoot, True) then
+      begin
+        Library_ := Library_ + [Format('%s (%s)', [Part.Name, Part.Owner.Name])];
+        Continue;
+      end;
+      Output.AppendLine(Format('## %s  (%s, line %d)', [Part.Name, Part.Owner.Name, Part.Line]));
+      var Own: TArray<string> := nil;
+      for var Member in Part.Members do
+      begin
+        // An override or a redeclaration was listed with the descendant.
+        if (Member.Visibility in [visPrivate, visStrictPrivate]) or (Member.Kind = skTypeParam) or
+          Seen.ContainsKey(LowerCase(Member.Name)) then
+          Continue;
+        var Line := Member.Signature;
+        if Line = '' then
+          Line := Member.Name;
+        if Member.Visibility in [visProtected, visStrictProtected] then
+          Line := 'protected ' + Line;
+        Output.AppendLine('  ' + Line);
+        Own := Own + [LowerCase(Member.Name)];
+      end;
+      for var Name in Own do
+        Seen.AddOrSetValue(Name, True);
+    end;
+    if Library_ <> nil then
+      Output.AppendLine('further ancestors, not listed: ' + string.Join(', ', Library_));
+    AText := Output.ToString;
+    Result := True;
+  finally
+    Seen.Free;
+    Output.Free;
+    Resolver.Free;
+  end;
+end;
+
+// The lines a program writes; it gets no window and at most half a minute.
+function OutputOf(const ACommandLine, AFolder: string): TArray<string>;
+var
+  Startup: TStartupInfo;
+  Process: TProcessInformation;
+  Security: TSecurityAttributes;
+  Code: DWORD;
+begin
+  var FileName := TPath.GetTempFileName;
+  try
+    Security := Default(TSecurityAttributes);
+    Security.nLength := SizeOf(Security);
+    Security.bInheritHandle := True;
+    var Target := CreateFile(PChar(FileName), GENERIC_WRITE, FILE_SHARE_READ, @Security, CREATE_ALWAYS, 0, 0);
+    try
+      Startup := Default(TStartupInfo);
+      Startup.cb := SizeOf(Startup);
+      Startup.dwFlags := STARTF_USESTDHANDLES;
+      Startup.hStdOutput := Target;
+      var Line := ACommandLine;
+      UniqueString(Line);
+      if not CreateProcess(nil, PChar(Line), nil, nil, True, CREATE_NO_WINDOW, nil, PChar(AFolder), Startup,
+        Process) then
+        raise EArgumentException.Create('git cannot be started');
+      try
+        WaitForSingleObject(Process.hProcess, 30000);
+        if not GetExitCodeProcess(Process.hProcess, Code) or (Code <> 0) then
+          raise EArgumentException.Create('the folder is in no git repository');
+      finally
+        CloseHandle(Process.hThread);
+        CloseHandle(Process.hProcess);
+      end;
+    finally
+      CloseHandle(Target);
+    end;
+    Result := TFile.ReadAllLines(FileName, TEncoding.UTF8);
+  finally
+    System.SysUtils.DeleteFile(FileName);
+  end;
+end;
+
+function TSession.Changed(out AText: string): Boolean;
+var
+  Output: TStringBuilder;
+  Files, Names: TArray<string>;
+  Count: Integer;
+begin
+  Result := True;
+  Output := TStringBuilder.Create;
+  try
+    try
+      var Top := OutputOf('git rev-parse --show-toplevel', FRoot);
+      var Folder := TPath.GetFullPath(Top[0].Replace('/', '\'));
+      Files := nil;
+      Names := nil;
+      for var Line in OutputOf('git -c core.quotepath=false status --porcelain -uall', FRoot) do
+      begin
+        var Name := Line.Substring(3).DeQuotedString('"');
+        // "old -> new" of a renamed file.
+        if Name.Contains(' -> ') then
+          Name := Name.Substring(Name.IndexOf(' -> ') + 4);
+        var Path := TPath.Combine(Folder, Name.Replace('/', '\'));
+        if TFile.Exists(Path) and MatchText(ExtractFileExt(Path), ['.pas', '.pp', '.dpr', '.dpk', '.lpr', '.dfm',
+          '.lfm']) then
+        begin
+          Files := Files + [Path];
+          if MatchText(ExtractFileExt(Path), ['.pas', '.pp']) then
+            Names := Names + [ChangeFileExt(ExtractFileName(Path), '')];
+        end;
+      end;
+    except
+      on E: EArgumentException do
+      begin
+        AText := E.Message + #10;
+        Exit;
+      end;
+    end;
+    Count := 0;
+    for var Path in Files do
+      for var Finding in LintFile(FWorkspace, Path) do
+      begin
+        Inc(Count);
+        Output.AppendLine(Format('%s(%d,%d): %s %s [%s]', [Finding.FileName, Finding.Line, Finding.Col,
+          SeverityNames[Finding.Severity], Finding.Message, Finding.Rule]));
+      end;
+    // A changed interface breaks the units that use it, not the changed one.
+    var Users := 0;
+    if Names <> nil then
+      for var Path in FWorkspace.RootFiles do
+      begin
+        var Model := FWorkspace.ModelOfFile(Path);
+        if (Model = nil) or MatchText(Path, Files) then
+          Continue;
+        var Uses_ := False;
+        for var Name in Model.UsesInterface + Model.UsesImplementation do
+          Uses_ := Uses_ or MatchText(Name, Names);
+        if not Uses_ then
+          Continue;
+        Inc(Users);
+        for var Problem in Diagnose(FWorkspace, Path) do
+        begin
+          Inc(Count);
+          Output.AppendLine(Format('%s(%d,%d): error %s [%s]', [Path, Problem.Line, Problem.Col, Problem.Message,
+            Problem.Rule]));
+        end;
+      end;
+    Output.AppendLine(Format('%d changed files, %d units that use them, %d findings', [Length(Files), Users, Count]));
+    AText := Output.ToString;
+  finally
+    Output.Free;
   end;
 end;
 

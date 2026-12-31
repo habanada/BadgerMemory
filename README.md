@@ -57,8 +57,8 @@ Exit code: 0 ok, 1 nothing found, 2 wrong call or error.
 badger lsp
 ```
 
-The server speaks LSP on standard input and output. The workspace folder of the client is the project. A generic
-LSP client of the editor is enough; an editor extension is not part of this repository.
+The server speaks LSP on standard input and output. The workspace folder of the client is the project. For VS Code
+there is an extension in [editors/vscode](editors/vscode/README.md); other editors need only their LSP client.
 
 | Area | Requests |
 |---|---|

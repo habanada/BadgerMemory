@@ -82,6 +82,10 @@ type
     [Test]
     procedure CompletionHidesWhatIsNotVisible;
     [Test]
+    procedure CompletionListsNearMembersFirst;
+    [Test]
+    procedure CompletionFollowsGenericTypes;
+    [Test]
     procedure InheritedMembersInDeeplyNestedCode;
     [Test]
     procedure RedeclaredPropertiesKeepTheirType;
@@ -510,6 +514,36 @@ begin
   // Private members of another unit and strict private ones stay hidden.
   Assert.DoesNotContain(Names, ',FName,');
   Assert.DoesNotContain(Names, ',FHidden,');
+end;
+
+procedure TFeatureTests.CompletionListsNearMembersFirst;
+var
+  Line, Col, I: Integer;
+  Names: string;
+  Items: TArray<TCompletionItem>;
+begin
+  Put('Levels.pas', ['unit Levels;', 'interface', 'type', '  TRoot = class', '    procedure Alpha;', '  end;',
+    '  TLeaf = class(TRoot)', '    procedure Zulu;', '  end;', 'implementation', 'procedure TRoot.Alpha;', 'begin',
+    'end;', 'procedure TLeaf.Zulu;', 'begin', 'end;', 'procedure Run(A: TLeaf);', 'begin', '  A.Zulu;', 'end;', 'end.']);
+  Place('Levels.pas', 'A.Zulu', Line, Col, 2);
+  Items := FFeatures.Completions(File_('Levels.pas'), Line, Col);
+  Names := '';
+  for I := 0 to 1 do
+    Names := Names + Items[I].Name + ',';
+  Assert.AreEqual('Zulu,Alpha,', Names);
+end;
+
+procedure TFeatureTests.CompletionFollowsGenericTypes;
+var
+  Line, Col: Integer;
+  Items: TArray<TCompletionItem>;
+begin
+  Put('Boxes.pas', ['unit Boxes;', 'interface', 'type', '  TBox<T> = class', '    class procedure Fill;', '  end;',
+    'implementation', 'class procedure TBox<T>.Fill;', 'begin', 'end;', 'procedure Run;', 'begin',
+    '  TBox<TBox<Integer>>.Fill;', 'end;', 'end.']);
+  Place('Boxes.pas', '>>.Fill', Line, Col, 3);
+  Items := FFeatures.Completions(File_('Boxes.pas'), Line, Col);
+  Assert.AreEqual('Fill', Items[0].Name);
 end;
 
 procedure TFeatureTests.SignatureHelpCountsTheArguments;

@@ -1,0 +1,101 @@
+{
+  "name": "badgermemory",
+  "displayName": "BadgerMemory: Delphi and FreePascal",
+  "description": "Navigation, completion, rename and diagnostics for Delphi and FreePascal without a compiler.",
+  "version": "1.0.0",
+  "publisher": "selahattinerkoc",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:pascal",
+    "onLanguage:objectpascal"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "pascal",
+        "aliases": [
+          "Pascal",
+          "Delphi"
+        ],
+        "extensions": [
+          ".pas",
+          ".dpr",
+          ".dpk",
+          ".pp",
+          ".lpr",
+          ".inc"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "pascal",
+        "scopeName": "source.objectpascal.badger",
+        "path": "./syntaxes/pascal.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "badger.restart",
+        "title": "Restart Language Server",
+        "category": "BadgerMemory"
+      }
+    ],
+    "configuration": {
+      "title": "BadgerMemory",
+      "properties": {
+        "badger.serverPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Full path of badger.exe. Empty: the program shipped with the extension, else badger from PATH."
+        },
+        "badger.platform": {
+          "type": "string",
+          "enum": [
+            "Win64",
+            "Win32"
+          ],
+          "default": "Win64",
+          "description": "Platform for which conditional compilation is evaluated."
+        },
+        "badger.defines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Conditional symbols in addition to those of the .dproj files."
+        },
+        "badger.libraryPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Further folders with library sources."
+        },
+        "badger.freePascal": {
+          "type": "boolean",
+          "default": false,
+          "description": "Read the project as FreePascal even without Lazarus project files."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "package": "node package.js"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

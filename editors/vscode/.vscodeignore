@@ -1,0 +1,4 @@
+test/**
+package.js
+*.vsix
+.gitignore

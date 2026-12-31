@@ -38,7 +38,8 @@ type
 
   TCompletionItem = record
     Name, Kind, Detail, Documentation: string;
-    SortGroup: Integer;           // 0 local ... 4 keyword
+    // Order in the list: locals, members by how far up they are declared, the unit, the rest, keywords.
+    SortGroup: Integer;
   end;
 
   TSignatureHelp = record
@@ -829,7 +830,7 @@ var
     Result := AEnd + 1;
     while K >= 0 do
     begin
-      if Tokens[K].IsSymbol(')') or Tokens[K].IsSymbol(']') or Tokens[K].IsSymbol('>') and (K < AEnd) then
+      if Tokens[K].IsSymbol(')') or Tokens[K].IsSymbol(']') or Tokens[K].IsSymbol('>') then
       begin
         Level := 0;
         while K >= 0 do
@@ -968,6 +969,7 @@ var
   Resolver: TResolver;
   Context: TContext;
   List: TList<TCompletionItem>;
+  Types: TList<TSymbol>;          // the declaring types, the nearest one first
 
   procedure Add(const AName, AKind, ADetail: string; AGroup: Integer);
   var
@@ -985,7 +987,7 @@ var
 
   procedure AddSymbol(ASymbol: TSymbol);
   var
-    Group: Integer;
+    Group, Level: Integer;
     Parent: TSymbol;
   begin
     Parent := ASymbol.Parent;
@@ -1000,7 +1002,15 @@ var
       Group := 2
     else
       Group := 3;
-    Add(ASymbol.Name, KindNames[ASymbol.Kind], ASymbol.Signature, Group);
+    Level := 0;
+    if (Group = 1) and (Parent <> nil) then
+    begin
+      // Members arrive along the inheritance chain, so a type seen later is further up.
+      Level := Types.IndexOf(Parent);
+      if Level < 0 then
+        Level := Types.Add(Parent);
+    end;
+    Add(ASymbol.Name, KindNames[ASymbol.Kind], ASymbol.Signature, Group * 100 + Level);
   end;
 
 begin
@@ -1009,6 +1019,7 @@ begin
   Typed := Typing(Text, ALine, ACol);
   Model := nil;
   List := TList<TCompletionItem>.Create;
+  Types := TList<TSymbol>.Create;
   Resolver := NewResolver;
   try
     if Typed.InUses then
@@ -1062,7 +1073,7 @@ begin
       for var Symbol in Resolver.Visible(Context) do
         AddSymbol(Symbol);
       for Name in Keywords do
-        Add(Name, 'keyword', '', 4);
+        Add(Name, 'keyword', '', 400);
     end;
     List.Sort(TComparer<TCompletionItem>.Construct(
       function(const ALeft, ARight: TCompletionItem): Integer
@@ -1078,6 +1089,7 @@ begin
   finally
     Resolver.Free;
     Model.Free;
+    Types.Free;
     List.Free;
   end;
 end;

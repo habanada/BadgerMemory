@@ -1,0 +1,19 @@
+{
+  "name": "Object Pascal",
+  "scopeName": "source.objectpascal.badger",
+  "patterns": [
+    { "name": "meta.preprocessor.pascal", "begin": "\\{\\$", "end": "\\}" },
+    { "name": "meta.preprocessor.pascal", "begin": "\\(\\*\\$", "end": "\\*\\)" },
+    { "name": "comment.block.pascal", "begin": "\\{", "end": "\\}" },
+    { "name": "comment.block.pascal", "begin": "\\(\\*", "end": "\\*\\)" },
+    { "name": "comment.line.double-slash.pascal", "match": "//.*$" },
+    { "name": "string.quoted.triple.pascal", "begin": "(''')\\s*$", "end": "^\\s*(''')" },
+    { "name": "string.quoted.single.pascal", "match": "'(?:''|[^'])*'" },
+    { "name": "constant.character.pascal", "match": "#(?:\\$[0-9A-Fa-f]+|\\d+)" },
+    { "name": "constant.numeric.pascal", "match": "\\$[0-9A-Fa-f_]+|%[01_]+|\\b\\d[\\d_]*(?:\\.\\d[\\d_]*)?(?:[eE][+-]?\\d+)?\\b" },
+    { "name": "constant.language.pascal", "match": "(?i)(?<![&.])\\b(true|false|nil)\\b" },
+    { "name": "keyword.control.pascal", "match": "(?i)(?<![&.])\\b(begin|end|if|then|else|case|of|for|to|downto|do|while|repeat|until|try|except|finally|raise|with|goto|exit|break|continue)\\b" },
+    { "name": "keyword.operator.word.pascal", "match": "(?i)(?<![&.])\\b(and|or|not|xor|div|mod|shl|shr|in|is|as)\\b" },
+    { "name": "keyword.other.pascal", "match": "(?i)(?<![&.])\\b(unit|program|library|package|interface|implementation|initialization|finalization|uses|type|var|const|threadvar|resourcestring|label|class|record|object|array|set|file|packed|procedure|function|constructor|destructor|operator|property|inherited|reference|asm|out|private|protected|public|published|strict|virtual|override|overload|abstract|reintroduce|static|inline|external|forward|stdcall|cdecl|register|safecall|read|write|default|helper|sealed|deprecated|generic|specialize)\\b" }
+  ]
+}

@@ -106,7 +106,9 @@ Tools: `context`, `find`, `references`, `callers`, `callees`, `impact`, `hierarc
 
 A unit that is only present as `.dcu`, such as FireDAC or DUnitX in the Community Edition, is read through
 `dcu32int.exe`, a build of DCU32INT (Alexei Hmelnov, zlib license) that handles the DCU format of the installed
-compiler. It is not part of this repository. BadgerMemory looks for it beside `badger.exe`, in the environment
+compiler. It is not part of this repository: build `parser\dcu32int.dproj` of
+[NativeLens-KBDCU](https://github.com/habanada/NativeLens-KBDCU) in the configuration `Experimental` (Win32) and copy
+`bin\experimental\dcu32int.exe` to `bin\`. The VS Code package takes it from there. BadgerMemory looks for it beside `badger.exe`, in the environment
 variable `BADGER_DCU_TOOL` and in the option `dcuTool`. The interface is reconstructed from the decompiler output
 and cached in `%LOCALAPPDATA%\BadgerMemory\dcu`. Source files always take precedence.
 

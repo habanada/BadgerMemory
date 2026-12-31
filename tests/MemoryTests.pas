@@ -7,7 +7,7 @@ interface
 uses
   System.SysUtils, DUnitX.TestFramework, BadgerMemory.Ast, BadgerMemory.Parser, BadgerMemory.Preprocessor,
   BadgerMemory.Workspace, BadgerMemory.Features, BadgerMemory.Lint, BadgerMemory.Commands, BadgerMemory.Project,
-  BadgerMemory.Xml, BadgerMemory.Dcu, BadgerMemory.Imports, System.StrUtils, System.Generics.Defaults, System.Generics.Collections;
+  BadgerMemory.Xml, BadgerMemory.Dcu, BadgerMemory.Imports, BadgerMemory.Diagnose, BadgerMemory.Refactor, BadgerMemory.Generate, System.StrUtils, System.Generics.Defaults, System.Generics.Collections;
 
 type
   [TestFixture]
@@ -192,6 +192,14 @@ type
     procedure ForwardedUpdatesAndNilledVariablesAreAccepted;
     [Test]
     procedure UnitsForUnknownNamesAreOffered;
+    [Test]
+    procedure ErrorsOfTheCompilerAreFoundWithoutIt;
+    [Test]
+    procedure ParameterListsChangeInOverridesAndCalls;
+    [Test]
+    procedure UnusedUnitsAreRemoved;
+    [Test]
+    procedure CodeIsWrittenFromDeclarationsAndUses;
   end;
 
   [TestFixture]
@@ -796,7 +804,8 @@ end;
 
 procedure TLintTests.SwallowedException;
 begin
-  Assert.AreEqual('swallowed-exception', Rules(['unit Sample;', 'interface', 'implementation', 'procedure Run;',
+  Assert.AreEqual('swallowed-exception', Rules(['unit Sample;', 'interface', 'implementation',
+    'uses System.SysUtils;', 'procedure Run;',
     'begin', '  try', '    Abort;', '  except', '  end;', 'end;', 'end.']));
 end;
 
@@ -816,7 +825,8 @@ end;
 
 procedure TLintTests.UsualIdiomsAreAccepted;
 begin
-  Assert.AreEqual('', Rules(['unit Sample;', 'interface', 'uses System.Classes;', 'type', '  TThing = class',
+  Assert.AreEqual('', Rules(['unit Sample;', 'interface', 'uses System.SysUtils, System.Classes;', 'type',
+    '  TThing = class',
     '    class destructor Destroy;', '  end;', 'implementation', 'class destructor TThing.Destroy;', 'begin', 'end;',
     'procedure Run(Size: NativeInt);', 'var', '  A, B: TStringList;', 'begin', '  A := nil;', '  B := nil;',
     '  try', '    A := TStringList.Create;', '    B := TStringList.Create;', '  finally', '    B.Free;',
@@ -1470,6 +1480,180 @@ begin
     Assert.Contains(Text, 'uses System.SysUtils;');
   finally
     Imports.Free;
+    Workspace.Free;
+  end;
+end;
+
+procedure TSettingsTests.ErrorsOfTheCompilerAreFoundWithoutIt;
+
+  function Found(const AName: string): string;
+  begin
+    var Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+    try
+      Result := '';
+      for var Problem in Diagnose(Workspace, File_(AName)) do
+        Result := Result + Format('%d:%s ', [Problem.Line, Problem.Rule]);
+      Result := Result.TrimRight;
+    finally
+      Workspace.Free;
+    end;
+  end;
+
+begin
+  Put('Base.pas', ['unit Base;', 'interface', 'type', '  TBase = class', '    procedure Take(A: Integer; B: Integer = 0);',
+    '  end;', 'implementation', 'procedure TBase.Take(A: Integer; B: Integer);', 'begin', 'end;', 'end.']);
+  Put('Wrong.pas', ['unit Wrong;', 'interface', 'uses Base;', 'implementation', 'procedure Run(A: TBase);', 'begin',
+    '  A.Take(1);', '  A.Take(1, 2);', '  A.Take(1, 2, 3);', '  A.Missing;', '  Nowhere := 1;', 'end;', 'end.']);
+  // Where not everything that could declare a name is known, nothing is said.
+  Put('Unsure.pas', ['unit Unsure;', 'interface', 'uses Base, NoSuchUnit;', 'implementation', 'procedure Run;',
+    'begin', '  Nowhere := 1;', 'end;', 'end.']);
+  Put('Open.pas', ['unit Open;', 'interface', 'type', '  TChild = class(TFromElsewhere)', '    procedure Run;',
+    '  end;', 'implementation', 'procedure TChild.Run;', 'begin', '  Inherited_ := 1;', 'end;', 'end.']);
+  Put('Types.pas', ['unit Types;', 'interface', 'type', '  TCar = class', '  end;', '  TDog = class', '  end;',
+    '  TPuppy = class(TDog)', '  end;', 'implementation', 'procedure Run(A: TDog; B: TPuppy; C: TCar);', 'var',
+    '  I: Integer;', '  D: Double;', '  S: string;', '  F: Boolean;', 'begin', '  I := ''text'';', '  S := 5;',
+    '  I := D;', '  F := 1;', '  A := C;', '  D := I;', '  S := ''x'';', '  A := B;', '  A := nil;', '  I := $FF;',
+    'end;', 'end.']);
+  Assert.AreEqual('18:incompatible-types 19:incompatible-types 20:incompatible-types 21:incompatible-types ' +
+    '22:incompatible-types', Found('Types.pas'));
+  Assert.AreEqual('9:argument-count 10:undeclared-identifier 11:undeclared-identifier', Found('Wrong.pas'));
+  Assert.AreEqual('', Found('Unsure.pas'));
+  Assert.AreEqual('', Found('Open.pas'));
+end;
+
+procedure TSettingsTests.ParameterListsChangeInOverridesAndCalls;
+var
+  Workspace: TWorkspace;
+  Features: TFeatures;
+  Values: TStringList;
+
+  Change, Refused: TFunc<string, string, Boolean>;
+begin
+  Put('Shape.pas', ['unit Shape;', 'interface', 'type', '  TShape = class',
+    '    procedure Move(X: Integer; const Note: string = ''''); virtual;', '    procedure Stay(A: Integer);', '  end;',
+    '  TDot = class(TShape)', '    procedure Move(X: Integer; const Note: string = ''''); override;', '  end;',
+    'implementation', 'procedure TShape.Move(X: Integer; const Note: string);', 'begin', 'end;',
+    'procedure TShape.Stay(A: Integer);', 'begin', '  A := A + 1;', 'end;',
+    'procedure TDot.Move(X: Integer; const Note: string);', 'begin', '  inherited Move(X, Note);', 'end;', 'end.']);
+  Put('Use.pas', ['unit Use;', 'interface', 'implementation', 'uses Shape;', 'procedure Run(S: TShape; D: TDot);',
+    'begin', '  S.Move(1);', '  D.Move(2, ''two'');', '  S.Stay(3);', 'end;', 'end.']);
+  Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  Features := TFeatures.Create(Workspace);
+  Values := TStringList.Create;
+  try
+    // Writes the changes; False if they are refused.
+    Change :=
+      function(AName, AParameters: string): Boolean
+      begin
+        var Found := Features.Lookup(AName);
+        Result := Length(Found) = 1;
+        if Result then
+          try
+            ApplyChanges(ChangeSignature(Workspace, Features, Found[0], AParameters, Values));
+          except
+            on EArgumentException do
+              Result := False;
+          end;
+      end;
+    Refused :=
+      function(AName, AParameters: string): Boolean
+      begin
+        Result := not Change(AName, AParameters);
+      end;
+    Assert.IsTrue(Refused('TShape.Move', 'X: Integer; Y: Integer'), 'a new parameter without value');
+    Assert.IsTrue(Refused('TShape.Stay', ''), 'the body uses the parameter');
+    Values.Add('Y=0');
+    Assert.IsTrue(Change('TShape.Move', 'X, Y: Integer; const Note: string = '''''));
+    var Text := TFile.ReadAllText(File_('Shape.pas'));
+    Assert.Contains(Text, 'procedure Move(X: Integer; Y: Integer; const Note: string = ''''); virtual;');
+    Assert.Contains(Text, 'procedure Move(X: Integer; Y: Integer; const Note: string = ''''); override;');
+    Assert.Contains(Text, 'procedure TDot.Move(X: Integer; Y: Integer; const Note: string);');
+    Assert.Contains(Text, 'inherited Move(X, 0, Note);');
+    Text := TFile.ReadAllText(File_('Use.pas'));
+    Assert.Contains(Text, 'S.Move(1, 0);');
+    Assert.Contains(Text, 'D.Move(2, 0, ''two'');');
+  finally
+    Values.Free;
+    Features.Free;
+    Workspace.Free;
+  end;
+end;
+
+procedure TSettingsTests.UnusedUnitsAreRemoved;
+var
+  Units: TArray<string>;
+begin
+  Put('Needed.pas', ['unit Needed;', 'interface', 'type', '  TThing = class', '  end;', 'implementation', 'end.']);
+  Put('Idle.pas', ['unit Idle;', 'interface', 'type', '  TOther = class', '  end;', 'implementation', 'end.']);
+  Put('Starts.pas', ['unit Starts;', 'interface', 'implementation', 'initialization', 'end.']);
+  Put('Top.pas', ['unit Top;', 'interface', 'uses Idle, Needed, Starts;', 'var Value: TThing;', 'implementation', 'end.']);
+  var Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  try
+    ApplyChanges(UnusedUnits(Workspace, File_('Top.pas'), Units));
+    Assert.AreEqual('Idle', string.Join(',', Units));
+    Assert.Contains(TFile.ReadAllText(File_('Top.pas')), 'uses Needed, Starts;');
+  finally
+    Workspace.Free;
+  end;
+end;
+
+procedure TSettingsTests.CodeIsWrittenFromDeclarationsAndUses;
+var
+  Workspace: TWorkspace;
+  Features: TFeatures;
+  Names: TArray<string>;
+
+  procedure Apply(const AChanges: TArray<TChange>);
+  begin
+    Assert.IsTrue(AChanges <> nil);
+    ApplyChanges(AChanges);
+    Workspace.Invalidate(File_('Make.pas'));
+  end;
+
+  function Text: string;
+  begin
+    Result := TFile.ReadAllText(File_('Make.pas'));
+  end;
+
+  function LineWith(const APart: string): Integer;
+  begin
+    var Lines_ := Text.Split([#10]);
+    for var I := 0 to High(Lines_) do
+      if Lines_[I].Contains(APart) then
+        Exit(I + 1);
+    Result := 0;
+  end;
+
+begin
+  Put('Make.pas', ['unit Make;', 'interface', 'type', '  TKeep = class', '  private', '    FNext: TLast;',
+    '  end;', '  TLast = class', '  end;', '  TMade = class', '  public', '    procedure Idle;',
+    '    procedure Run;', '    property Size: Integer read FSize write SetSize;', '  end;', 'implementation',
+    'procedure TMade.Idle;', 'begin', 'end;', 'procedure TMade.Run;', 'begin', '  Count := 1;',
+    '  Count := Count + 1;', '  Size := Count;', 'end;', 'end.']);
+  Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  Features := TFeatures.Create(Workspace);
+  try
+    Apply(AddForwards(Workspace, File_('Make.pas'), Names));
+    Assert.Contains(Text, '  TLast = class;');
+    Apply(CompleteCode(Workspace, File_('Make.pas'), 'TMade', Names));
+    Assert.Contains(Text, 'FSize: Integer;');
+    Assert.Contains(Text, 'procedure TMade.SetSize(const Value: Integer);');
+    Apply(DeclareVariable(Workspace, File_('Make.pas'), 'Count', '', LineWith('Count := 1')));
+    Assert.Contains(Text, 'Count: Integer;');
+    var First := LineWith('Count := Count + 1');
+    Apply(ExtractMethod(Workspace, File_('Make.pas'), First, First + 1, 'Finish'));
+    Assert.Contains(Text, 'procedure TMade.Finish(var Count: Integer);');
+    Assert.Contains(Text, '  Finish(Count);');
+    Apply(AddMember(Workspace, File_('Make.pas'), 'TMade', 'function Half: Integer', '  Result := 2;', ''));
+    Assert.Contains(Text, 'function TMade.Half: Integer;');
+    Apply(ReplaceRoutine(Workspace, File_('Make.pas'), 'TMade.Half',
+      'function TMade.Half: Integer;'#10'begin'#10'  Result := 3;'#10'end;'));
+    Assert.Contains(Text, 'Result := 3;');
+    Apply(RemoveEmptyMethods(Workspace, Features, File_('Make.pas'), Names));
+    Assert.DoesNotContain(Text, 'Idle');
+    Assert.AreEqual(0, Integer(Length(Diagnose(Workspace, File_('Make.pas')))), Text);
+  finally
+    Features.Free;
     Workspace.Free;
   end;
 end;

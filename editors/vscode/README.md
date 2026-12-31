@@ -3,7 +3,9 @@
 Delphi and FreePascal support through the language server `badger lsp`: definition, declaration,
 implementation, references, completion, signature help, hover, rename, outline, workspace symbols, semantic
 colouring, call and type hierarchy, syntax errors while typing and rule findings on open and save. On a name without a declaration, the quick fix
-(`Ctrl+.`) adds the unit that declares it to the uses clause.
+(`Ctrl+.`) adds the unit that declares it to the uses clause. Unknown names, wrong numbers of arguments and
+incompatible assignments are reported while typing; the compiler remains the authority. Quick fixes also declare
+a missing variable, write missing implementations and turn the selected statements into a method.
 
 Form files (`.dfm`, `.fmx`, `.lfm`) take part: definition, hover, references and rename work from a form and reach
 into it, and missing event handlers are reported.

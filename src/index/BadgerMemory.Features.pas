@@ -75,11 +75,12 @@ type
     function DocumentationOf(ASymbol: TSymbol): string;
     function OccurrenceAt(const AFile: string; ALine, ACol: Integer; out AOccurrence: TOccurrence): Boolean;
     function CandidateFiles(const AName: string): TArray<string>;
-    function FormsNaming(const AName: string; ABinary: Boolean): TArray<string>;
     function ReferencesTo(const ATarget: TSymbolInfo; AOnlyFile: Boolean): TArray<TReference>;
     function ModelSymbol(const AInfo: TSymbolInfo): TSymbol;
     function InProject(const AFile: string): Boolean;
   public
+    // The forms that name something, as text or in the binary format.
+    function FormsNaming(const AName: string; ABinary: Boolean): TArray<string>;
     constructor Create(AWorkspace: TWorkspace);
     destructor Destroy; override;
     // Every resolved name of a file; nil if it cannot be read. Valid until the next change.

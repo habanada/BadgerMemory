@@ -1,4 +1,4 @@
-{
+﻿{
   SPDX-FileCopyrightText: 2026 Selahattin Erkoc
   SPDX-License-Identifier: MIT
 }
@@ -15,7 +15,7 @@ implementation
 uses
   System.SysUtils, System.Classes, System.JSON, System.IOUtils, System.Generics.Collections, System.NetEncoding, System.StrUtils,
   BadgerMemory.Stdio, BadgerMemory.Workspace, BadgerMemory.Features, BadgerMemory.Lint, BadgerMemory.Model,
-  BadgerMemory.Resolver, BadgerMemory.Ast, BadgerMemory.Dfm, BadgerMemory.Imports;
+  BadgerMemory.Resolver, BadgerMemory.Ast, BadgerMemory.Dfm, BadgerMemory.Refactor, BadgerMemory.Generate, BadgerMemory.Imports;
 
 const
   TokenTypes: array[0..12] of string = ('namespace', 'type', 'class', 'interface', 'struct', 'enum', 'enumMember',
@@ -50,6 +50,8 @@ type
     procedure BuildWorkspace;
     // ARules also checks the rules, which takes a walk over the file.
     procedure Publish(const AFile: string; ARules: Boolean = True);
+    // Analyses the other open files that use the unit again; their errors depend on it.
+    procedure PublishUsers(const AFile: string);
     function Uri(const AFile: string): string;
     function Range(ALine, ACol, ALength: Integer): TJSONObject;
     function Location(const ALocation: TLocation): TJSONObject;
@@ -467,6 +469,23 @@ begin
   Notify('textDocument/publishDiagnostics', Params);
 end;
 
+procedure TLanguageServer.PublishUsers(const AFile: string);
+begin
+  if not MatchText(ExtractFileExt(AFile), ['.pas', '.pp', '.inc']) then
+    Exit;
+  var Name := ChangeFileExt(ExtractFileName(AFile), '');
+  for var Address in FOpen.Values.ToArray do
+  begin
+    var Other := PathOfUri(Address);
+    if SameText(Other, AFile) or IsFormFile(Other) then
+      Continue;
+    var Model := FWorkspace.ModelOfFile(Other);
+    if (Model <> nil) and (SameText(ExtractFileExt(AFile), '.inc') or
+      MatchText(Name, Model.UsesInterface + Model.UsesImplementation)) then
+      Publish(Other);
+  end;
+end;
+
 procedure TLanguageServer.Notification(const AMethod: string; AParams: TJSONObject);
 var
   Document: TJSONObject;
@@ -496,6 +515,7 @@ begin
     if (Changes <> nil) and (Changes.Count > 0) then
       FWorkspace.SetOverlay(Path, JsonString(Changes.Items[Changes.Count - 1] as TJSONObject, 'text'));
     Publish(Path, False);
+    PublishUsers(Path);
     // The findings of a form are also shown at its unit.
     if IsFormFile(Path) then
       Publish(UnitFileOfForm(Path));
@@ -506,6 +526,7 @@ begin
   begin
     FOpen.Remove(LowerCase(Path));
     FWorkspace.RemoveOverlay(Path);
+    PublishUsers(Path);
   end
   else if AMethod = 'workspace/didChangeWatchedFiles' then
   begin
@@ -916,15 +937,16 @@ begin
   end;
 end;
 
+// A position of a range; lines and columns are one based here.
+function Place(ALine, ACol: Integer): TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  Result.AddPair('line', TJSONNumber.Create(ALine - 1));
+  Result.AddPair('character', TJSONNumber.Create(ACol - 1));
+end;
+
 // Quick fixes: the units that declare an unknown name in the range.
 function TLanguageServer.CodeActions(AParams: TJSONObject): TJSONValue;
-
-  function Place(ALine, ACol: Integer): TJSONObject;
-  begin
-    Result := TJSONObject.Create;
-    Result.AddPair('line', TJSONNumber.Create(ALine - 1));
-    Result.AddPair('character', TJSONNumber.Create(ACol - 1));
-  end;
 
 var
   List: TJSONArray;
@@ -940,13 +962,65 @@ begin
   var FirstCol := JsonInt(From, 'character', 0) + 1;
   var LastLine := JsonInt(Upto, 'line', 0) + 1;
   var LastCol := JsonInt(Upto, 'character', 0) + 1;
+  // Code that can be written from what is there: a variable, implementations, a method of the selection.
+  var Offer :=
+    procedure(const ATitle, AKind: string; const AChanges: TArray<TChange>)
+    begin
+      if AChanges = nil then
+        Exit;
+      var Edits := TJSONArray.Create;
+      for var Item in AChanges do
+      begin
+        var Span := TJSONObject.Create;
+        Span.AddPair('start', Place(Item.Line, Item.Col));
+        Span.AddPair('end', Place(Item.EndLine, Item.EndCol));
+        var Edit := TJSONObject.Create;
+        Edit.AddPair('range', Span);
+        Edit.AddPair('newText', Item.NewText);
+        Edits.AddElement(Edit);
+      end;
+      var Changes := TJSONObject.Create;
+      Changes.AddPair(Address, Edits);
+      var Work := TJSONObject.Create;
+      Work.AddPair('changes', Changes);
+      var Action := TJSONObject.Create;
+      Action.AddPair('title', ATitle);
+      Action.AddPair('kind', AKind);
+      Action.AddPair('edit', Work);
+      List.AddElement(Action);
+    end;
+  var Missing := FImports.Unresolved(Path);
+  try
+    var Added: TArray<string>;
+    var Changes := CompleteCode(FWorkspace, Path, '', Added);
+    if Changes <> nil then
+      Offer('Write missing implementations: ' + string.Join(', ', Added), 'refactor.rewrite', Changes);
+  except
+    on EArgumentException do ;
+  end;
+  if LastLine > FirstLine then
+    try
+      var Last := LastLine;
+      if LastCol = 1 then
+        Dec(Last);
+      Offer('Extract method', 'refactor.extract', ExtractMethod(FWorkspace, Path, FirstLine, Last, 'ExtractedMethod'));
+    except
+      on EArgumentException do ;
+    end;
   var Offered := '';
-  for var Item in FImports.Unresolved(Path) do
+  for var Item in Missing do
   begin
     if (Item.Line < FirstLine) or (Item.Line > LastLine) or
       (Item.Line = FirstLine) and (Item.Col + Item.Len < FirstCol) or
       (Item.Line = LastLine) and (Item.Col > LastCol) then
       Continue;
+    if not Item.Member then
+      try
+        Offer(Format('Declare variable %s', [Item.Name]), 'quickfix',
+          DeclareVariable(FWorkspace, Path, Item.Name, '', Item.Line));
+      except
+        on EArgumentException do ;
+      end;
     for var UnitName in FImports.UnitsFor(Path, Item) do
     begin
       if Offered.Contains('|' + UnitName + '|') then

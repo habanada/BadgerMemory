@@ -39,6 +39,16 @@ badger at src\Main.pas:120:14           what the name at a position stands for
 badger lint [<file or folder>]
 badger settings                         project settings that are applied
 badger missing <file>                   unknown names and the units to add to the uses clause
+badger errors [path]                    compile errors found without the compiler
+badger signature <name> "<parameters>"  change a parameter list in overrides and calls (--value, --apply)
+badger unused <file>                    units from which nothing is taken (--apply removes them)
+badger complete <file> [type]           implementations, property accessors, interface methods
+badger add <file> <type> "<decl>"       a member with its implementation (--target <body file>)
+badger replace <file> <routine> <file>  one implementation by name
+badger declare <file> <name> <line>     a local variable with its type (--target <type>)
+badger extract <file> <from-to> <name>  statements into a method of their own
+badger empty <file>                     methods that do nothing
+badger forward <file>                   missing forward declarations of classes
 badger dcu <file or folder>             interface of compiled units
 
 badger index [<folder>]
@@ -94,7 +104,8 @@ Optional `initializationOptions`: `defines`, `libraryPaths`, `platform` (`Win32`
 ```
 
 Tools: `context`, `find`, `references`, `callers`, `callees`, `impact`, `hierarchy`, `dependencies`, `outline`,
-`at`, `lint`, `missing`, `note_add`, `notes`, `note_remove`, `error_history`, `error_solved`, `error_import`.
+`at`, `lint`, `missing`, `change_signature`, `unused_units`, `complete_code`, `add_member`, `replace_routine`,
+`declare_variable`, `extract_method`, `remove_empty_methods`, `add_forwards`, `note_add`, `notes`, `note_remove`, `error_history`, `error_solved`, `error_import`.
 
 ## How a project is read
 
@@ -170,3 +181,34 @@ An `except` block that holds a comment counts as intended.
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## Errors without the compiler
+
+Reported in the editor while typing, by `badger errors` and by `badger lint`: names without a declaration, calls with
+a number of arguments that no declaration accepts, and assignments of literals or variables of an incompatible type.
+A finding is made only where everything that could declare a name is known, so some errors of the compiler stay
+unreported: files with syntax errors or with unknown units, FreePascal files, "with" statements on unknown values and
+most computed expressions are not judged.
+
+## Refactorings
+
+Both show their changes first and write only with `--apply`. Compile afterwards.
+
+`badger signature TFoo.Bar "A: Integer; B: string = ''" --value B=Name` rewrites the declaration, the implementation,
+the overrides and every call; parameters are matched by name. It refuses overloaded routines, event handlers named in
+a form, uses of the routine as a value, a new parameter without a value and the removal of a parameter that the body
+uses.
+
+`badger unused <file>` keeps units that can act without being named: compiled units, units with an initialization
+section, helpers, operators, linked objects or resources, FireDAC units and units of components on the form. Files with
+syntax errors, unresolved names or conditional directives are refused.
+
+## Writing code
+
+These commands show the changes and write them with `--apply`; in the editor, declaring a variable, writing missing
+implementations and extracting the selected lines are quick fixes (`Ctrl+.`).
+
+`extract` takes complete statements of one block. It refuses statements with `Exit`, `Break`, `Continue`, `Result`,
+`inherited` or `with`, and variables declared inside the lines that are used behind them. `empty` keeps published,
+virtual, overriding and overloaded methods, methods with a comment, methods of classes that implement interfaces and
+everything that something refers to.

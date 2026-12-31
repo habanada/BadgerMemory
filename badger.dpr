@@ -7,6 +7,8 @@ program badger;
 uses
   System.SysUtils,
   System.IOUtils,
+  System.StrUtils,
+  System.Classes,
   Winapi.Windows,
   FireDAC.ConsoleUI.Wait,
   BadgerMemory.Lexer in 'src\lang\BadgerMemory.Lexer.pas',
@@ -19,6 +21,9 @@ uses
   BadgerMemory.Model in 'src\index\BadgerMemory.Model.pas',
   BadgerMemory.Dfm in 'src\index\BadgerMemory.Dfm.pas',
   BadgerMemory.Imports in 'src\index\BadgerMemory.Imports.pas',
+  BadgerMemory.Diagnose in 'src\index\BadgerMemory.Diagnose.pas',
+  BadgerMemory.Refactor in 'src\index\BadgerMemory.Refactor.pas',
+  BadgerMemory.Generate in 'src\index\BadgerMemory.Generate.pas',
   BadgerMemory.Forms in 'src\index\BadgerMemory.Forms.pas',
   BadgerMemory.Dcu in 'src\index\BadgerMemory.Dcu.pas',
   BadgerMemory.Workspace in 'src\index\BadgerMemory.Workspace.pas',
@@ -48,6 +53,16 @@ const
     '  badger at <file:line:column>   what a name stands for'#10 +
     '  badger lint [<path>]           syntax errors and common mistakes'#10 +
     '  badger settings                project settings that are applied'#10 +
+    '  badger signature <name> "<parameters>" [--value n=expr] [--apply]   change a parameter list everywhere'#10 +
+    '  badger unused <file> [--apply] units from which nothing is taken'#10 +
+    '  badger complete <file> [type]  implementations, accessors, interface methods (--apply)'#10 +
+    '  badger add <file> <type> "<declaration>" [--target <body file>] (--apply)'#10 +
+    '  badger replace <file> <routine> <code file> (--apply)'#10 +
+    '  badger declare <file> <name> <line> [--target <type>] (--apply)'#10 +
+    '  badger extract <file> <from-to> <name> (--apply)'#10 +
+    '  badger empty <file>            remove methods that do nothing (--apply)'#10 +
+    '  badger forward <file>          add missing forward declarations (--apply)'#10 +
+    '  badger errors [path]           compile errors found without the compiler'#10 +
     '  badger missing <file>          unknown names and the units that declare them'#10 +
     'Memory'#10 +
     '  badger index [<folder>]        create or update the index'#10 +
@@ -70,11 +85,13 @@ const
     'Exit code: 0 ok, 1 nothing found, 2 wrong call or error.';
 
 var
-  Command, Argument, Second, Root, Database, Target: string;
+  Command, Argument, Second, Third, Root, Database, Target: string;
   Platform, Config, Project: string;
   MaxLines: Integer = 200;
   Depth: Integer = 3;
   Fpc: Boolean;
+  Apply: Boolean;
+  Values: TStringList;
 
 procedure ReadArguments;
 var
@@ -90,6 +107,8 @@ var
   end;
 
 begin
+  Apply := False;
+  Values := TStringList.Create;
   I := 1;
   while I <= ParamCount do
   begin
@@ -110,6 +129,10 @@ begin
       Config := Following
     else if Value = '--project' then
       Project := Following
+    else if Value = '--apply' then
+      Apply := True
+    else if Value = '--value' then
+      Values.Add(Following)
     else if Value = '--fpc' then
       Fpc := True
     else if Command = '' then
@@ -118,6 +141,8 @@ begin
       Argument := Value
     else if Second = '' then
       Second := Value
+    else if Third = '' then
+      Third := Value
     else
       raise EArgumentException.Create('unexpected argument: ' + Value);
     Inc(I);
@@ -166,6 +191,26 @@ begin
       Found := Session.History(Argument, Text)
     else if Command = 'settings' then
       Found := Session.Settings(Text)
+    else if Command = 'signature' then
+      Found := Session.Signature(Argument, Second, Values, Apply, Text)
+    else if Command = 'unused' then
+      Found := Session.Unused(Argument, Apply, Text)
+    else if MatchText(Command, ['complete', 'add', 'replace', 'declare', 'extract', 'empty', 'forward']) then
+    begin
+      // The new code of "replace" and the body of "add" come from a file.
+      if (Command = 'replace') and FileExists(Third) then
+        Third := TFile.ReadAllText(Third);
+      if (Command = 'add') and FileExists(Target) then
+        Target := TFile.ReadAllText(Target);
+      if Command = 'add' then
+        Found := Session.Generate(Command, Argument, Second, Third, Target, Apply, Text)
+      else if Command = 'declare' then
+        Found := Session.Generate(Command, Argument, Second, Third, Target, Apply, Text)
+      else
+        Found := Session.Generate(Command, Argument, Second, Third, '', Apply, Text);
+    end
+    else if Command = 'errors' then
+      Found := Session.Errors(Argument, Text)
     else if Command = 'missing' then
       Found := Session.Missing(Argument, Text)
     else if Command = 'lint' then

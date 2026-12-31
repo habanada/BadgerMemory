@@ -38,6 +38,8 @@ type
   end;
 
   TOccurrenceProc = reference to procedure(const AOccurrence: TOccurrence);
+  TCallProc = reference to procedure(ANode: TNode; ASymbol: TSymbol; AArguments: Integer);
+  TAssignProc = reference to procedure(ATarget, AValue: TNode; ATargetType, AValueType: TVal);
 
   // What is visible at a position.
   TContext = record
@@ -73,6 +75,10 @@ type
     FTypeDepth: Integer;       // recursion through type declarations
     FOnUnresolved: TProc<TNode>;
     FOnUnknownMember: TProc<TNode>;
+    FOnCall: TCallProc;
+    FOnAssign: TAssignProc;
+    FUnknownWith: Integer;     // "with" statements around whose value has an unknown type
+    FMissBase: TSymbol;        // type of the value whose member is missing
     // Position of a requested context
     FWantLine, FWantCol: Integer;
     FContext: TContext;
@@ -158,6 +164,14 @@ type
     property OnUnresolved: TProc<TNode> read FOnUnresolved write FOnUnresolved;
     // Called for a member of a built-in type that nothing declares; only a helper could.
     property OnUnknownMember: TProc<TNode> read FOnUnknownMember write FOnUnknownMember;
+    // Called for every call of a routine with the number of its arguments.
+    property OnCall: TCallProc read FOnCall write FOnCall;
+    // Called for every assignment with the types of both sides, which can be nil.
+    property OnAssign: TAssignProc read FOnAssign write FOnAssign;
+    // Inside OnUnresolved: whether everything that could declare the name is known.
+    function MissIsCertain: Boolean;
+    // Whether the type and all its ancestors are known.
+    function IsComplete(AType: TSymbol): Boolean;
   end;
 
 implementation
@@ -176,11 +190,17 @@ const
     'ucs4char');
   IntegerRoutines: array[0..6] of string = ('length', 'ord', 'high', 'low', 'sizeof', 'pos', 'trunc');
   ArgumentRoutines: array[0..6] of string = ('copy', 'pred', 'succ', 'abs', 'sqr', 'default', 'concat');
-  OtherRoutines: array[0..45] of string = ('inc', 'dec', 'exit', 'break', 'continue', 'write', 'writeln', 'read',
+  OtherRoutines: array[0..88] of string = ('inc', 'dec', 'exit', 'break', 'continue', 'write', 'writeln', 'read',
     'readln', 'new', 'dispose', 'setlength', 'include', 'exclude', 'fillchar', 'move', 'str', 'val', 'insert',
     'delete', 'assigned', 'typeinfo', 'halt', 'nameof', 'round', 'chr', 'atomicincrement', 'atomicdecrement',
     'atomicexchange', 'atomiccmpexchange', 'getmem', 'freemem', 'reallocmem', 'addr', 'slice', 'maxint', 'maxlongint', 'odd', 'setstring', 'eof', 'pi',
-    'assert', 'writestr', 'readstr', 'initialize', 'finalize');
+    'assert', 'writestr', 'readstr', 'initialize', 'finalize', 'getdir', 'varclear', 'varcast', 'varcopy',
+    'returnaddress', 'sysinit', 'addressofreturnaddress',
+    'assignfile', 'closefile', 'rewrite', 'reset', 'append', 'flush', 'seek', 'seekeof',
+    'seekeoln', 'eoln', 'filepos', 'filesize', 'blockread', 'blockwrite', 'truncate', 'erase',
+    'rename', 'ioresult', 'chdir', 'mkdir', 'rmdir', 'settextbuf', 'random', 'randomize',
+    'upcase', 'lo', 'hi', 'swap', 'int', 'frac', 'vararrayredim', 'vararraycreate',
+    'vararrayof', 'varisclear', 'close', 'assign');
 
   ExpressionKinds = [nkIdentifier, nkNumber, nkString, nkNil, nkBinary, nkUnary, nkMember, nkCall, nkIndex, nkDeref,
     nkAddressOf, nkSet, nkRange, nkAnonymousMethod, nkInherited, nkConditional, nkGeneric, nkFormatArg, nkNamedArg,
@@ -369,8 +389,14 @@ function TResolver.IsUsedUnit(const AName: string): Boolean;
     Item: string;
   begin
     for Item in AList do
+    begin
       if SameText(Item, AName) then
         Exit(True);
+      // With unit scope names "SysUtils.Format" means "System.SysUtils".
+      for var Space in FWorkspace.Settings.Namespaces do
+        if SameText(Item, Space + '.' + AName) then
+          Exit(True);
+    end;
     Result := False;
   end;
 
@@ -1165,6 +1191,59 @@ begin
     MatchText(AName, OtherRoutines) or MatchText(AName, BuiltinTypes) or MatchText(AName, ['True', 'False']);
 end;
 
+function TResolver.IsComplete(AType: TSymbol): Boolean;
+begin
+  for var Step := 0 to 50 do
+  begin
+    if AType = nil then
+      Break;
+    case AType.Kind of
+      skClass:
+        if SameText(AType.Name, 'TObject') then
+          Exit(True);
+      skInterface:
+        // Members of dispatch interfaces are looked up at run time.
+        if SameText(AType.Name, 'IDispatch') then
+          Break
+        else if SameText(AType.Name, 'IInterface') then
+          Exit(True);
+      skRecord, skEnum:
+        Exit(True);
+      skObject:
+        if (AType.Ancestors = nil) or (AType.Ancestors.Count = 0) then
+          Exit(True);
+    else
+      Break;
+    end;
+    AType := Ancestor(AType);
+  end;
+  Result := False;
+end;
+
+function TResolver.MissIsCertain: Boolean;
+begin
+  if FUnknownWith > 0 then
+    Exit(False);
+  // Variant parts and unions of records are not all recorded as members.
+  if FMissBase <> nil then
+    Exit((FMissBase.Kind in [skClass, skInterface]) and IsComplete(FMissBase));
+  var Scope := FClass;
+  while (Scope <> nil) and (Scope.Kind <> skUnit) do
+  begin
+    // "TFoo" beside "TFoo<T>": an implementation may be linked to the other one.
+    for var Part in [FModel.Interface_, FModel.Implementation_] do
+    begin
+      var Same := Part.Named(Scope.Name);
+      if (Same <> nil) and (Same.Count > 1) then
+        Exit(False);
+    end;
+    if not IsComplete(Scope) then
+      Exit(False);
+    Scope := Scope.Parent;
+  end;
+  Result := True;
+end;
+
 procedure TResolver.Miss(ANode: TNode);
 begin
   if Assigned(FOnUnresolved) and Assigned(FVisit) and not IsIntrinsic(ANode.Name) then
@@ -1555,6 +1634,7 @@ var
   Previous: TVal;
 begin
   Previous := nil;
+  var Uncertain := FUnknownWith;
   if not FByNode.TryGetValue(ANode, Symbol) then
     Symbol := nil;
   IsBody := ANode.Has(nkBlock) or ANode.Has(nkAsmBlock);
@@ -1594,6 +1674,13 @@ begin
     if (Symbol.Parent <> nil) and Symbol.Parent.IsType then
       FClass := Symbol.Parent;
     FRoutine := Symbol;
+    // A method whose class was not found, as some of generic classes: its members are unknown.
+    for I := 0 to ANode.Count - 1 do
+      if (ANode[I].Kind = nkIdentifier) and (ANode[I].Name <> '') and (FClass = nil) then
+      begin
+        Inc(FUnknownWith);
+        Break;
+      end;
     if (FClass <> nil) and IsBody then
     begin
       var Self_ := TNode.Create(nkIdentifier, 'Self');
@@ -1675,6 +1762,7 @@ begin
   finally
     PopLocals(Mark);
     FClass := SavedClass;
+    FUnknownWith := Uncertain;
     FRoutine := SavedRoutine;
   end;
 end;
@@ -1780,11 +1868,13 @@ begin
                 Saved(Item);
               end;
           try
-            Eval(Target);
+            Value := Eval(Target);
           finally
             FVisit := Saved;
           end;
-          Eval(ANode[1]);
+          var Given := Eval(ANode[1]);
+          if Assigned(FOnAssign) and Assigned(Saved) then
+            FOnAssign(Target, ANode[1], Value, Given);
         end;
       nkFor, nkForIn:
         begin
@@ -1822,11 +1912,14 @@ begin
       nkWith:
         begin
           var Count := FWiths.Count;
+          var Unknown_ := FUnknownWith;
           for I := 0 to ANode.Count - 2 do
           begin
             Value := Eval(ANode[I]);
             if Value <> nil then
               FWiths.Add(Value);
+            if (Value = nil) or (Value.Symbol = nil) or not IsComplete(Value.Symbol) then
+              Inc(FUnknownWith);
           end;
           if ANode.Count > 0 then
           begin
@@ -1836,6 +1929,7 @@ begin
           end;
           while FWiths.Count > Count do
             FWiths.Delete(FWiths.Count - 1);
+          FUnknownWith := Unknown_;
         end;
       nkHandler:
         begin
@@ -1896,6 +1990,8 @@ begin
   if ASymbol = nil then
     Exit(nil);
   Report(ANode, ASymbol, False, ASymbol.IsRoutine);
+  if (AArguments >= 0) and Assigned(FOnCall) and Assigned(FVisit) then
+    FOnCall(ANode, ASymbol, AArguments);
   Result := TypeOfSymbol(ASymbol, AOwner);
   // "Max(A, B)" without type arguments: the parameter of the result type shows what it stands for.
   if (Result <> nil) and ASymbol.IsRoutine and (Result.Symbol <> nil) and (Result.Symbol.Kind = skTypeParam) and
@@ -1991,7 +2087,17 @@ begin
     if SameText(ANode.Name, 'Create') and (Base.Kind = vtArray) then
       Exit(Base);
     // Members of an unknown type say nothing about the name.
-    if (Base.Kind in [vtInstance, vtMeta, vtUnit]) then
+    if (Base.Kind in [vtInstance, vtMeta]) then
+    begin
+      // Without a symbol there is no list of members to be certain about.
+      if Base.Symbol <> nil then
+      begin
+        FMissBase := Base.Symbol;
+        Miss(ANode);
+        FMissBase := nil;
+      end;
+    end
+    else if Base.Kind = vtUnit then
       Miss(ANode)
     else if (Base.Kind = vtBuiltin) and Assigned(FOnUnknownMember) then
       FOnUnknownMember(ANode);
@@ -2246,6 +2352,10 @@ begin
       nkAnonymousMethod:
         begin
           var Mark := FLocals.Count;
+          var Outer := FRoutine;
+          // Outside of routines, as in "initialization", its variables are local all the same.
+          if FRoutine = nil then
+            FRoutine := FModel.UnitSymbol;
           Result := NewVal(vtProc);
           for I := 0 to ANode.Count - 1 do
             if ANode[I].Kind = nkParams then
@@ -2281,6 +2391,7 @@ begin
             Snapshot;
           Declarations(ANode);
           PopLocals(Mark);
+          FRoutine := Outer;
         end;
       nkTypeName:
         TypeName(ANode);

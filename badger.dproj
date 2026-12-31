@@ -56,6 +56,9 @@
         <DCCReference Include="src\index\BadgerMemory.Xml.pas"/>
         <DCCReference Include="src\index\BadgerMemory.Project.pas"/>
         <DCCReference Include="src\index\BadgerMemory.Dfm.pas"/>
+        <DCCReference Include="src\index\BadgerMemory.Diagnose.pas"/>
+        <DCCReference Include="src\index\BadgerMemory.Refactor.pas"/>
+        <DCCReference Include="src\index\BadgerMemory.Generate.pas"/>
         <DCCReference Include="src\index\BadgerMemory.Imports.pas"/>
         <DCCReference Include="src\index\BadgerMemory.Forms.pas"/>
         <DCCReference Include="src\index\BadgerMemory.Dcu.pas"/>

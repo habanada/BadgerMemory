@@ -46,6 +46,14 @@ type
     function Dependencies(const AUnit: string; out AText: string): Boolean;
     function Outline(const AFile: string; out AText: string): Boolean;
     function Lint(const APath: string; out AText: string): Boolean;
+    // Compile errors found without the compiler, in a file or in every file below a folder.
+    function Errors(const APath: string; out AText: string): Boolean;
+    // Changes the parameters of a routine with its overrides and calls; without AApply only shows the changes.
+    function Signature(const AName, AParameters: string; AValues: TStrings; AApply: Boolean; out AText: string): Boolean;
+    // Units of a uses clause from which nothing is taken.
+    function Unused(const AFile: string; AApply: Boolean; out AText: string): Boolean;
+    // Writes code from declarations and uses; AAction names what. Without AApply only the changes are shown.
+    function Generate(const AAction, AFile, AName, AText, AOption: string; AApply: Boolean; out AResult: string): Boolean;
     // Names of a file without a declaration, with the units that declare them.
     function Missing(const AFile: string; out AText: string): Boolean;
     // What stands at "file:line:column".
@@ -63,7 +71,7 @@ type
 implementation
 
 uses
-  System.IOUtils, System.StrUtils, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports;
+  System.IOUtils, System.StrUtils, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports, BadgerMemory.Diagnose, BadgerMemory.Refactor, BadgerMemory.Generate;
 
 const
   MaxTargets = 5;
@@ -613,6 +621,169 @@ begin
     Result := True;
   finally
     Output.Free;
+  end;
+end;
+
+function TSession.Errors(const APath: string; out AText: string): Boolean;
+var
+  Files: TArray<string>;
+  Output: TStringBuilder;
+  Count: Integer;
+begin
+  var Path := FullPath(APath);
+  if APath = '' then
+    Files := FWorkspace.RootFiles
+  else if TFile.Exists(Path) then
+    Files := [Path]
+  else if TDirectory.Exists(Path) then
+    Files := SourceFiles(Path, False)
+  else
+    Exit(False);
+  Output := TStringBuilder.Create;
+  try
+    Count := 0;
+    for var Item in Files do
+    begin
+      for var Problem in Diagnose(FWorkspace, Item) do
+      begin
+        Inc(Count);
+        if Count <= 200 then
+          Output.AppendLine(Format('%s(%d,%d): %s [%s]', [Item, Problem.Line, Problem.Col, Problem.Message,
+            Problem.Rule]));
+      end;
+    end;
+    Output.AppendLine(Format('%d files, %d errors', [Length(Files), Count]));
+    AText := Output.ToString;
+    Result := True;
+  finally
+    Output.Free;
+  end;
+end;
+
+function TSession.Signature(const AName, AParameters: string; AValues: TStrings; AApply: Boolean;
+  out AText: string): Boolean;
+begin
+  var Found := Targets(AName);
+  if Found = nil then
+    Exit(False);
+  Result := True;
+  if Length(Found) > 1 then
+  begin
+    AText := Format('%d declarations are named %s; give the qualified name of one'#10, [Length(Found), AName]);
+    for var Info in Found do
+      AText := AText + Info.Qualified + '  ' + Place(Info.Declaration) + #10;
+    Exit;
+  end;
+  try
+    var Changes := ChangeSignature(FWorkspace, FFeatures, Found[0], AParameters, AValues);
+    AText := Preview(Changes);
+    if AApply then
+    begin
+      ApplyChanges(Changes);
+      AText := AText + Format('%d changes written; compile to verify'#10, [Length(Changes)]);
+    end
+    else
+      AText := AText + Format('%d changes, nothing written yet'#10, [Length(Changes)]);
+  except
+    on E: EArgumentException do
+      AText := 'refused: ' + E.Message + #10;
+  end;
+end;
+
+function TSession.Unused(const AFile: string; AApply: Boolean; out AText: string): Boolean;
+var
+  Units: TArray<string>;
+begin
+  var Path := FullPath(AFile);
+  if not TFile.Exists(Path) then
+    Exit(False);
+  Result := True;
+  try
+    var Changes := UnusedUnits(FWorkspace, Path, Units);
+    if Units = nil then
+    begin
+      AText := 'every unit is used'#10;
+      Exit;
+    end;
+    AText := 'no name is taken from: ' + string.Join(', ', Units) + #10;
+    if AApply then
+    begin
+      ApplyChanges(Changes);
+      AText := AText + 'removed; compile to verify'#10;
+    end;
+  except
+    on E: EArgumentException do
+      AText := 'refused: ' + E.Message + #10;
+  end;
+end;
+
+// "12" or "12-18".
+procedure LineRange(const AText: string; out AFirst, ALast: Integer);
+begin
+  var Parts := AText.Split(['-']);
+  if (Parts = nil) or not TryStrToInt(Parts[0], AFirst) then
+    raise EArgumentException.Create('a line or a range of lines is expected: ' + AText);
+  ALast := AFirst;
+  if (Length(Parts) > 1) and not TryStrToInt(Parts[1], ALast) then
+    raise EArgumentException.Create('a line or a range of lines is expected: ' + AText);
+end;
+
+// AName is a type, a routine, a variable or lines; AText a declaration, code or a new name; AOption a type or section.
+function TSession.Generate(const AAction, AFile, AName, AText, AOption: string; AApply: Boolean;
+  out AResult: string): Boolean;
+var
+  Changes: TArray<TChange>;
+  Names: TArray<string>;
+  First, Last: Integer;
+begin
+  var Path := FullPath(AFile);
+  if not TFile.Exists(Path) then
+    Exit(False);
+  Result := True;
+  Names := nil;
+  try
+    if AAction = 'complete' then
+      Changes := CompleteCode(FWorkspace, Path, AName, Names)
+    else if AAction = 'add' then
+      Changes := AddMember(FWorkspace, Path, AName, AText, AOption, '')
+    else if AAction = 'replace' then
+      Changes := ReplaceRoutine(FWorkspace, Path, AName, AText)
+    else if AAction = 'declare' then
+    begin
+      LineRange(AText, First, Last);
+      Changes := DeclareVariable(FWorkspace, Path, AName, AOption, First);
+    end
+    else if AAction = 'extract' then
+    begin
+      LineRange(AName, First, Last);
+      Changes := ExtractMethod(FWorkspace, Path, First, Last, AText);
+    end
+    else if AAction = 'empty' then
+      Changes := RemoveEmptyMethods(FWorkspace, FFeatures, Path, Names)
+    else if AAction = 'forward' then
+      Changes := AddForwards(FWorkspace, Path, Names)
+    else
+      Exit(False);
+    AResult := '';
+    if Names <> nil then
+      AResult := string.Join(', ', Names) + #10;
+    if Changes = nil then
+      AResult := 'nothing to do'#10
+    else if AApply then
+    begin
+      ApplyChanges(Changes);
+      AResult := AResult + 'written; compile to verify'#10;
+    end
+    else
+    begin
+      for var Item in Changes do
+        AResult := AResult + Format('--- %s(%d-%d)'#10'%s'#10, [ExtractFileName(Item.FileName), Item.Line,
+          Item.EndLine, Item.NewText.TrimRight]);
+      AResult := AResult + 'nothing written yet'#10;
+    end;
+  except
+    on E: EArgumentException do
+      AResult := 'refused: ' + E.Message + #10;
   end;
 end;
 

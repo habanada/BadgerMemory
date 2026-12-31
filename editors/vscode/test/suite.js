@@ -314,6 +314,39 @@ async function run() {
         return titles.join('; ');
     });
 
+    await test('an unknown name is reported while typing', async () => {
+        await vscode.window.showTextDocument(report, { preview: false });
+        const edit = new vscode.WorkspaceEdit();
+        const place = at(report, 'TObjectList<TShape>');
+        edit.insert(report.uri, new vscode.Position(place.line, 0), '  NoSuchName: TNoSuchType;\n');
+        assert.ok(await vscode.workspace.applyEdit(edit));
+        const found = await until('unknown name', () => {
+            const list = vscode.languages.getDiagnostics(report.uri).filter(d => d.code === 'undeclared-identifier');
+            return list.length && list;
+        });
+        await execute('workbench.action.files.revert');
+        return found.map(d => d.message).join('; ');
+    });
+
+    await test('a quick fix declares the variable', async () => {
+        await vscode.window.showTextDocument(report, { preview: false });
+        const edit = new vscode.WorkspaceEdit();
+        const line = at(report, 'Items.Add(TCircle').line;
+        edit.insert(report.uri, new vscode.Position(line, 0), '    Counter := 1;\n');
+        assert.ok(await vscode.workspace.applyEdit(edit));
+        const place = at(report, 'Counter := 1', 1);
+        const actions = await until('quick fix', async () => {
+            const found = await execute('vscode.executeCodeActionProvider', report.uri,
+                new vscode.Range(place, place));
+            return found.length && found;
+        });
+        const wanted = actions.find(action => action.title === 'Declare variable Counter');
+        assert.ok(wanted, actions.map(action => action.title).join());
+        assert.ok(await vscode.workspace.applyEdit(wanted.edit));
+        assert.match(report.getText(), /Counter: Integer;/);
+        await execute('workbench.action.files.revert');
+    });
+
     await test('compiler messages are placed at the name they quote', async () => {
         const { toDiagnostics, chooseProject } = require('../compiler');
         const found = toDiagnostics({ projects: [{ diagnostics: [

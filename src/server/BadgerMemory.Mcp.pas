@@ -14,7 +14,7 @@ function RunMcpServer(const ARoot, ADatabase: string; AFpc: Boolean; const APlat
 implementation
 
 uses
-  System.SysUtils, System.Classes, System.JSON, System.IOUtils, BadgerMemory.Stdio, BadgerMemory.Commands,
+  System.StrUtils, System.SysUtils, System.Classes, System.JSON, System.IOUtils, BadgerMemory.Stdio, BadgerMemory.Commands,
   BadgerMemory.Features;
 
 type
@@ -23,7 +23,7 @@ type
   end;
 
 const
-  Tools: array[0..17] of TToolInfo = (
+  Tools: array[0..26] of TToolInfo = (
     (Name: 'context'; Description: 'Declaration and implementation of a type, method, routine or unit: only the ' +
      'relevant lines of the sources, with base types and attached notes.';
      Parameters: 'name:string:1:Name, "TFoo", "TFoo.Bar" or a unit name'),
@@ -49,6 +49,33 @@ const
      Parameters: 'path:string:0:File or folder; empty for the project'),
     (Name: 'missing'; Description: 'Names of a file without a declaration and the units to add to its uses clause.';
      Parameters: 'file:string:1:File path'),
+    (Name: 'change_signature'; Description: 'Changes the parameters of a routine, its overrides and every call. ' +
+     'Shows the changes; writes them with apply=1.'; Parameters: 'name:string:1:Qualified routine name|' +
+     'parameters:string:1:New parameter list|values:string:0:name=expression for new parameters, one per line|' +
+     'apply:integer:0:1 writes the files'),
+    (Name: 'unused_units'; Description: 'Units of a uses clause from which nothing is taken.';
+     Parameters: 'file:string:1:File path|apply:integer:0:1 removes them'),
+    (Name: 'complete_code'; Description: 'Writes missing method implementations, property accessors and interface methods of a file or type. Writes only with apply=1.';
+     Parameters: 'file:string:1:File path|name:string:0:Type, else all|' +
+     'apply:integer:0:1 writes the file'),
+    (Name: 'add_member'; Description: 'Adds a member to a class or record, with its implementation. Writes only with apply=1.';
+     Parameters: 'file:string:1:File path|name:string:1:Type|text:string:1:Declaration|body:string:0:Statements or var and begin..end|' +
+     'apply:integer:0:1 writes the file'),
+    (Name: 'replace_routine'; Description: 'Replaces one implementation by name; no need to read the file. Writes only with apply=1.';
+     Parameters: 'file:string:1:File path|name:string:1:Type.Method|text:string:1:New code with heading|' +
+     'apply:integer:0:1 writes the file'),
+    (Name: 'declare_variable'; Description: 'Declares a local variable, with its type taken from the code. Writes only with apply=1.';
+     Parameters: 'file:string:1:File path|name:string:1:Variable|text:string:1:Line|type:string:0:Type if it cannot be told|' +
+     'apply:integer:0:1 writes the file'),
+    (Name: 'extract_method'; Description: 'Turns the statements of some lines into a method. Writes only with apply=1.';
+     Parameters: 'file:string:1:File path|name:string:1:from-to|text:string:1:Name of the method|' +
+     'apply:integer:0:1 writes the file'),
+    (Name: 'remove_empty_methods'; Description: 'Removes methods that do nothing and are not used. Writes only with apply=1.';
+     Parameters: 'file:string:1:File path|' +
+     'apply:integer:0:1 writes the file'),
+    (Name: 'add_forwards'; Description: 'Adds missing forward declarations of classes. Writes only with apply=1.';
+     Parameters: 'file:string:1:File path|' +
+     'apply:integer:0:1 writes the file'),
     (Name: 'note_add'; Description: 'Records a note, an architecture decision or a project rule. A note about a ' +
      'symbol or file is marked stale when that source changes.';
      Parameters: 'text:string:1:The note|kind:string:0:note, decision or rule|target:string:0:Symbol or file'),
@@ -132,6 +159,32 @@ begin
     Found := ASession.Lint(Arg('path'), Result)
   else if AName = 'missing' then
     Found := ASession.Missing(Arg('file'), Result)
+  else if AName = 'change_signature' then
+  begin
+    var Values := TStringList.Create;
+    try
+      Values.Text := Arg('values');
+      Found := ASession.Signature(Arg('name'), Arg('parameters'), Values, JsonInt(AArguments, 'apply', 0) = 1, Result);
+    finally
+      Values.Free;
+    end;
+  end
+  else if AName = 'unused_units' then
+    Found := ASession.Unused(Arg('file'), JsonInt(AArguments, 'apply', 0) = 1, Result)
+  else if MatchText(AName, ['complete_code', 'add_member', 'replace_routine', 'declare_variable', 'extract_method',
+    'remove_empty_methods', 'add_forwards']) then
+  begin
+    var Action := AName.Split(['_'])[0];
+    if AName = 'remove_empty_methods' then
+      Action := 'empty'
+    else if AName = 'add_forwards' then
+      Action := 'forward';
+    var Option := Arg('type');
+    if AName = 'add_member' then
+      Option := Arg('body');
+    Found := ASession.Generate(Action, Arg('file'), Arg('name'), Arg('text'), Option,
+      JsonInt(AArguments, 'apply', 0) = 1, Result);
+  end
   else if AName = 'note_add' then
   begin
     Kind := Arg('kind');

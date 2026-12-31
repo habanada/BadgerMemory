@@ -32,7 +32,8 @@ implementation
 
 uses
   System.StrUtils, BadgerMemory.Ast, BadgerMemory.Lexer, BadgerMemory.Preprocessor, BadgerMemory.Resolver,
-  BadgerMemory.Dfm, BadgerMemory.Forms;
+  BadgerMemory.Dfm, BadgerMemory.Forms,
+  BadgerMemory.Diagnose;
 
 type
   TLinter = class
@@ -565,6 +566,18 @@ begin
       Finding.Message := Item.Message;
       Findings.Add(Finding);
     end;
+    // What the compiler would reject; this runs while typing as well.
+    for var Problem in Diagnose(AWorkspace, AFile) do
+    begin
+      Finding.FileName := AFile;
+      Finding.Line := Problem.Line;
+      Finding.Col := Problem.Col;
+      Finding.Len := Problem.Len;
+      Finding.Severity := svError;
+      Finding.Rule := Problem.Rule;
+      Finding.Message := Problem.Message;
+      Findings.Add(Finding);
+    end;
     if ARules then
     begin
       Findings.AddRange(LintForm(AWorkspace, AFile));
@@ -578,6 +591,15 @@ begin
       Linter.Visit(Model.Parsed.Root);
       Linter.CheckText(AWorkspace.TextOf(AFile));
     end;
+    // A name the rules explain is not reported a second time.
+    for var I := Findings.Count - 1 downto 0 do
+      if Findings[I].Rule = 'undeclared-identifier' then
+        for var Other in Findings do
+          if (Other.Rule = 'unknown-rtl-name') and (Other.Line = Findings[I].Line) then
+          begin
+            Findings.Delete(I);
+            Break;
+          end;
     Findings.Sort(TComparer<TFinding>.Construct(
       function(const ALeft, ARight: TFinding): Integer
       begin

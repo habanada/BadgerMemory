@@ -108,9 +108,10 @@ Measured with `badger parse`:
 | Delphi 13 sources | 1749 | 2.8 million | 5, missing include files and platform code | 7 s |
 | FreePascal 3.2.2 sources | 4511 | 3.7 million | 118, mostly missing include files and other platforms | 20 s |
 
-`badger coverage <folder>` reports the share of names that resolve to a declaration; on application projects of
-some hundred files it is above 99.9 percent, on FreePascal component code that uses the LCL about
-99.8 percent.
+`badger coverage <folder>` reports the share of identifiers that lead to a declaration. It counts every identifier
+of the active source. On application projects of some hundred files it is 99.8 to 99.9 percent. What remains is
+mostly members of variants, compiler constructs without a declaration and libraries whose sources are not
+installed (the Community Edition has none of FireDAC and DUnitX).
 
 ## Rules of `badger lint`
 
@@ -122,7 +123,8 @@ An `except` block that holds a comment counts as intended.
 ## Limits
 
 - BadgerMemory is not a compiler: type errors and undeclared identifiers are not reported as diagnostics.
-- Overloads are told apart by the number of arguments, not by their types.
+- Overloads are chosen by the number and the basic types of the arguments, not by every rule of the compiler.
+- A library without sources cannot be read; names that lead into it stay unresolved.
 - Names in inline assembler and in form files (`.dfm`, `.lfm`) are not resolved; a rename does not change form
   files.
 - References to a common name search every file that contains it and take a few seconds in a large project.

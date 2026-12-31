@@ -30,6 +30,8 @@ type
     [Test]
     procedure SubrangeBoundsStopBeforeTheInitialValue;
     [Test]
+    procedure ControlCharactersAndSwitchesAreRead;
+    [Test]
     procedure AnErrorIsReportedAndParsingGoesOn;
     [Test]
     procedure ExpressionText;
@@ -79,6 +81,18 @@ type
     procedure TypeOfAVariable;
     [Test]
     procedure TheFirstMemberOfAClassIsNoClassMethod;
+    [Test]
+    procedure ScopedEnumValuesNeedTheTypeName;
+    [Test]
+    procedure MethodHeadingsAreNames;
+    [Test]
+    procedure OverloadsAreChosenByArgumentType;
+    [Test]
+    procedure HelpersForStringAndStrongAliasesAreFound;
+    [Test]
+    procedure GenericResultsAndFunctionReferencesHaveTypes;
+    [Test]
+    procedure HelperCodeSeesTheMembersOfTheHelpedType;
     [Test]
     procedure CompletionHidesWhatIsNotVisible;
     [Test]
@@ -252,6 +266,13 @@ procedure TParserTests.SubrangeBoundsStopBeforeTheInitialValue;
 begin
   Accepts(['unit Sample;', 'interface', 'const', '  Steps: array[''1''..''3''] of -1..1 = (1, 0, -1);',
     'var', '  Level: 0..10 - 1 = 3;', 'implementation', 'end.']);
+end;
+
+procedure TParserTests.ControlCharactersAndSwitchesAreRead;
+begin
+  Accepts(['unit Sample;', 'interface', 'const', '  Break_ = ^M^J;', '{$R+}', '{$IFOPT R+}', '  Checked = 1;',
+    '{$ELSE}', '  this is not read', '{$ENDIF}', '{$IF Checked = 1}', '  Again = 2;', '{$ELSE}', '  nor this',
+    '{$IFEND}', 'implementation', 'end.']);
 end;
 
 procedure TParserTests.AnErrorIsReportedAndParsingGoesOn;
@@ -496,6 +517,62 @@ begin
   Put('Consts.pas', ['unit Consts;', 'interface', 'type', '  TPair = record', '    Left, Right: Integer;', '  end;',
     'const', '  Pairs: array[0..1] of TPair = ((Left: 1; Right: 2), (Left: 3; Right: 4));', 'implementation', 'end.']);
   Assert.AreEqual(2, Integer(Length(FFeatures.ReferencesOfSymbol(At('Consts.pas', 'Left, Right')))) - 1);
+end;
+
+procedure TFeatureTests.ScopedEnumValuesNeedTheTypeName;
+begin
+  Put('Kinds.pas', ['unit Kinds;', 'interface', 'type', '  TFault = class', '  end;', '{$SCOPEDENUMS ON}',
+    '  TState = (Idle, TFault);', '{$SCOPEDENUMS OFF}', 'implementation', 'procedure Run;', 'begin', '  TFault.Create;',
+    'end;', 'end.']);
+  Assert.AreEqual('TFault', At('Kinds.pas', 'TFault.Create').Qualified);
+end;
+
+procedure TFeatureTests.MethodHeadingsAreNames;
+begin
+  Put('Heads.pas', ['unit Heads;', 'interface', 'type', '  TBox<T> = class', '    procedure Fill;', '  end;',
+    'implementation', 'procedure TBox<T>.Fill;', 'begin', 'end;', 'end.']);
+  Assert.AreEqual('TBox.Fill', At('Heads.pas', '.Fill;', 1).Qualified);
+  Assert.AreEqual('TBox', At('Heads.pas', 'TBox<T>.Fill').Qualified);
+end;
+
+procedure TFeatureTests.OverloadsAreChosenByArgumentType;
+begin
+  Put('Loads.pas', ['unit Loads;', 'interface', 'procedure Put(const S: string); overload;',
+    'procedure Put(N: Integer); overload;', 'implementation', 'procedure Put(const S: string);', 'begin', 'end;',
+    'procedure Put(N: Integer);', 'begin', 'end;', 'procedure Run;', 'begin', '  Put(7);', 'end;', 'end.']);
+  Assert.AreEqual(4, At('Loads.pas', 'Put(7)').Declaration.Line);
+end;
+
+procedure TFeatureTests.HelpersForStringAndStrongAliasesAreFound;
+begin
+  Put('Helps.pas', ['unit Helps;', 'interface', 'type', '  TStamp = type Double;',
+    '  TText = record helper for string', '    function Loud: string;', '  end;',
+    '  TStampHelp = record helper for TStamp', '    function Show: string;', '  end;', 'implementation',
+    'function TText.Loud: string;', 'begin', 'end;', 'function TStampHelp.Show: string;', 'begin', 'end;',
+    'procedure Run(S: string; D: TStamp);', 'begin', '  S.Loud;', '  D.Show;', 'end;', 'end.']);
+  Assert.AreEqual('TText.Loud', At('Helps.pas', 'S.Loud', 2).Qualified);
+  Assert.AreEqual('TStampHelp.Show', At('Helps.pas', 'D.Show', 2).Qualified);
+end;
+
+procedure TFeatureTests.GenericResultsAndFunctionReferencesHaveTypes;
+begin
+  Put('Makes.pas', ['unit Makes;', 'interface', 'type', '  TThing = class', '    Size: Integer;', '  end;',
+    '  TMake = reference to function: TThing;', '  TUtil = class',
+    '    class function First<T>(const A: T): T;', '  end;', 'implementation',
+    'class function TUtil.First<T>(const A: T): T;', 'begin', 'end;', 'procedure Run(Make: TMake; X: TThing);',
+    'begin', '  TUtil.First<TThing>(nil).Size := 1;', '  TUtil.First(X).Size := 2;', '  Make.Size := 3;', 'end;',
+    'end.']);
+  Assert.AreEqual('TThing.Size', At('Makes.pas', 'Size := 1').Qualified);
+  Assert.AreEqual('TThing.Size', At('Makes.pas', 'Size := 2').Qualified);
+  Assert.AreEqual('TThing.Size', At('Makes.pas', 'Size := 3').Qualified);
+end;
+
+procedure TFeatureTests.HelperCodeSeesTheMembersOfTheHelpedType;
+begin
+  Put('Inside.pas', ['unit Inside;', 'interface', 'type', '  TThing = class', '    Size: Integer;', '  end;',
+    '  TThingHelp = class helper for TThing', '    procedure Grow;', '  end;', 'implementation',
+    'procedure TThingHelp.Grow;', 'begin', '  Size := 1;', 'end;', 'end.']);
+  Assert.AreEqual('TThing.Size', At('Inside.pas', 'Size := 1').Qualified);
 end;
 
 procedure TFeatureTests.CompletionHidesWhatIsNotVisible;

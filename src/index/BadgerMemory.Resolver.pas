@@ -10,7 +10,7 @@ unit BadgerMemory.Resolver;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Generics.Collections, BadgerMemory.Ast, BadgerMemory.Model,
+  System.SysUtils, System.Math, System.Classes, System.Generics.Collections, BadgerMemory.Ast, BadgerMemory.Model,
   BadgerMemory.Workspace;
 
 type
@@ -69,6 +69,7 @@ type
     FVisit: TOccurrenceProc;
     FByNode: TDictionary<TNode, TSymbol>;
     FDepth: Integer;           // nesting of the walked code
+    FArgumentTypes: TArray<TVal>;   // of the call whose routine is being looked up
     FTypeDepth: Integer;       // recursion through type declarations
     FOnUnresolved: TProc<TNode>;
     // Position of a requested context
@@ -77,6 +78,8 @@ type
     FSnapping: Boolean;
     function ActiveHelpers(AModel: TUnitModel): TDictionary<string, TSymbol>;
     procedure Miss(ANode: TNode);
+    // How well the types of the arguments suit a routine; negative: not at all.
+    function ArgumentScore(AItem: TSymbol; AArguments: Integer): Integer;
     function NewVal(AKind: TValKind; ASymbol: TSymbol = nil; const AName: string = ''): TVal;
     function UnitModel(const AName: string): TUnitModel;
     function UsedUnits(AModel: TUnitModel): TArray<TUnitModel>;
@@ -103,6 +106,7 @@ type
     procedure Declarations(ANode: TNode);
     procedure Declaration(ANode: TNode);
     procedure TypeTree(ANode: TNode);
+    procedure ParameterNames(ANode: TNode);
     procedure TypeName(ANode: TNode);
     procedure Routine(ANode: TNode);
     procedure Body(ANode: TNode);
@@ -143,6 +147,8 @@ type
     // Text that identifies the declaration of a symbol across parses.
     class function KeyOf(ASymbol: TSymbol): string; static;
     property Workspace: TWorkspace read FWorkspace;
+    // A name the compiler knows without a declaration in any source.
+    class function IsIntrinsic(const AName: string): Boolean; static;
     // Called for every name of a walk that has no declaration and is no intrinsic.
     property OnUnresolved: TProc<TNode> read FOnUnresolved write FOnUnresolved;
   end;
@@ -592,6 +598,15 @@ var
 begin
   if ASymbol = nil then
     Exit(nil);
+  // "TDateTime = type Double" is a type of its own, with its own helpers.
+  if (ASymbol.Kind = skType) and (sfStrongAlias in ASymbol.Flags) and (ASymbol.TypeRef <> nil) and
+    (ASymbol.TypeRef.Form = tfNamed) then
+  begin
+    Result := TypeOfRef(ASymbol.TypeRef, ASymbol, nil);
+    if (Result <> nil) and (Result.Kind = vtBuiltin) then
+      Result := NewVal(vtBuiltin, nil, ASymbol.Name);
+    Exit;
+  end;
   if ASymbol.Kind = skType then
   begin
     if AOwner = nil then
@@ -872,14 +887,103 @@ begin
       if Arity(Item) = AArity then
         Exit(Item);
   if AArguments >= 0 then
+  begin
+    var Best := Low(Integer);
     for Item in AList do
       if Item.IsRoutine and (AArguments <= Item.ParamCount) and (AArguments >= Item.RequiredParamCount) then
-        Exit(Item);
+      begin
+        if AList.Count = 1 then
+          Exit(Item);
+        var Score := ArgumentScore(Item, AArguments);
+        if Score > Best then
+        begin
+          Best := Score;
+          Result := Item;
+        end;
+      end;
+    if Result <> nil then
+      Exit;
+  end;
   // A name used without arguments means the form without required parameters.
   for Item in AList do
     if not Item.IsRoutine or (Item.RequiredParamCount = 0) then
       Exit(Item);
   Result := AList[0];
+end;
+
+function TResolver.ArgumentScore(AItem: TSymbol; AArguments: Integer): Integer;
+
+  function Family(const AName: string): Integer;
+  begin
+    if MatchText(AName, ['Integer', 'Cardinal', 'Byte', 'Word', 'ShortInt', 'SmallInt', 'Int64', 'UInt64', 'NativeInt',
+      'NativeUInt', 'LongInt', 'LongWord', 'FixedInt', 'FixedUInt']) then
+      Result := 1
+    else if MatchText(AName, ['Double', 'Single', 'Extended', 'Currency', 'Real', 'Comp', 'TDateTime', 'TDate', 'TTime']) then
+      Result := 2
+    else if MatchText(AName, ['string', 'UnicodeString', 'AnsiString', 'WideString', 'RawByteString', 'UTF8String',
+      'ShortString']) then
+      Result := 3
+    else if MatchText(AName, ['Char', 'AnsiChar', 'WideChar']) then
+      Result := 4
+    else if SameText(AName, 'Boolean') then
+      Result := 5
+    else
+      Result := 0;
+  end;
+
+var
+  Member, Current: TSymbol;
+  Index, Depth, Wanted, Given: Integer;
+  Value, Argument: TVal;
+begin
+  Result := 0;
+  if (AItem.Members = nil) or (Length(FArgumentTypes) <> AArguments) then
+    Exit;
+  Index := 0;
+  for Member in AItem.Members do
+  begin
+    if Member.Kind <> skParam then
+      Continue;
+    if Index > High(FArgumentTypes) then
+      Break;
+    Argument := FArgumentTypes[Index];
+    Inc(Index);
+    Value := TypeOfRef(Member.TypeRef, Member, nil);
+    if (Value = nil) or (Argument = nil) then
+      Continue;
+    if (Value.Kind = vtBuiltin) and (Argument.Kind = vtBuiltin) then
+    begin
+      Wanted := Family(Value.Name);
+      Given := Family(Argument.Name);
+      if SameText(Value.Name, Argument.Name) then
+        Inc(Result, 4)
+      else if (Wanted = 0) or (Given = 0) then
+        Continue
+      else if Wanted = Given then
+        Inc(Result, 3)
+      else if (Given = 1) and (Wanted = 2) or (Given = 4) and (Wanted = 3) then
+        Inc(Result, 1)
+      else
+        Dec(Result, 100);
+    end
+    else if (Value.Kind = vtInstance) and (Argument.Kind = vtInstance) then
+    begin
+      Current := Argument.Symbol;
+      Depth := 0;
+      while (Current <> nil) and (Current <> Value.Symbol) and (Depth < 40) do
+      begin
+        Current := Ancestor(Current);
+        Inc(Depth);
+      end;
+      if Current <> nil then
+        Inc(Result, IfThen(Depth = 0, 4, 2));
+    end
+    // A class against a plain value, or the other way round.
+    else if (Value.Kind = vtBuiltin) and (Family(Value.Name) > 0) and (Argument.Kind = vtInstance) or
+      (Argument.Kind = vtBuiltin) and (Family(Argument.Name) > 0) and (Value.Kind = vtInstance) and
+      (Value.Symbol <> nil) and (Value.Symbol.Kind = skClass) then
+      Dec(Result, 100);
+  end;
 end;
 
 function TResolver.FindMember(AValue: TVal; const AName: string; AArguments, AArity: Integer): TSymbol;
@@ -888,8 +992,10 @@ var
   Helper: TSymbol;
   Depth: Integer;
   List: TList<TSymbol>;
+  Fallback: TSymbol;
 begin
   Result := nil;
+  Fallback := nil;
   if AValue = nil then
     Exit;
   case AValue.Kind of
@@ -938,6 +1044,16 @@ begin
           if List <> nil then
           begin
             Result := Pick(List, AArguments, AArity);
+            if (Result <> nil) and Result.IsRoutine and (AArguments >= 0) and (ArgumentScore(Result, AArguments) < 0) then
+            begin
+              // An ancestor may declare the form for these types.
+              if Fallback = nil then
+                Fallback := Result;
+              Result := nil;
+              Current := Ancestor(Current);
+              Inc(Depth);
+              Continue;
+            end;
             // Overloads of the ancestors are reachable if no own one fits.
             if (Result = nil) or not (Result.IsRoutine and (sfOverload in Result.Flags) and (AArguments >= 0) and
               ((AArguments > Result.ParamCount) or (AArguments < Result.RequiredParamCount))) then
@@ -956,6 +1072,8 @@ begin
             Current := nil;
           Inc(Depth);
         end;
+        if Result = nil then
+          Result := Fallback;
       end;
   end;
 end;
@@ -992,6 +1110,16 @@ begin
     end;
     Scope := Scope.Parent;
   end;
+  if (FClass <> nil) and (FClass.Kind = skHelper) then
+  begin
+    var Helped := TypeOfRef(FClass.HelperFor, FClass, nil);
+    Result := FindMember(Helped, AName, AArguments, AArity);
+    if Result <> nil then
+    begin
+      AOwner := Helped;
+      Exit;
+    end;
+  end;
   Result := Pick(FModel.Implementation_.Named(AName), AArguments, AArity);
   if Result <> nil then
     Exit;
@@ -1014,11 +1142,15 @@ end;
 
 { Walking }
 
+class function TResolver.IsIntrinsic(const AName: string): Boolean;
+begin
+  Result := MatchText(AName, IntegerRoutines) or MatchText(AName, ArgumentRoutines) or
+    MatchText(AName, OtherRoutines) or MatchText(AName, BuiltinTypes) or MatchText(AName, ['True', 'False']);
+end;
+
 procedure TResolver.Miss(ANode: TNode);
 begin
-  if Assigned(FOnUnresolved) and Assigned(FVisit) and
-    not MatchText(ANode.Name, IntegerRoutines) and not MatchText(ANode.Name, ArgumentRoutines) and
-    not MatchText(ANode.Name, OtherRoutines) and not MatchText(ANode.Name, BuiltinTypes) then
+  if Assigned(FOnUnresolved) and Assigned(FVisit) and not IsIntrinsic(ANode.Name) then
     FOnUnresolved(ANode);
 end;
 
@@ -1056,7 +1188,23 @@ begin
   if Pos('.', Name) > 0 then
   begin
     Offset := Name.LastIndexOf('.') + 1;
-    Name := Name.Substring(Offset);
+    // The position of a method heading is already that of its last part.
+    if ANode.Kind = nkRoutine then
+    begin
+      Name := Name.Substring(Offset);
+      Offset := 0;
+    end
+    else
+    begin
+      var Prefix := Name.Substring(0, Offset - 1);
+      if IsUsedUnit(Prefix) then
+      begin
+        var Used := UnitModel(Prefix);
+        if Used <> nil then
+          Report(ANode.Line, ANode.Col, Length(Prefix), ANode.FileIndex, Used.UnitSymbol, False, False, False);
+      end;
+      Name := Name.Substring(Offset);
+    end;
   end;
   Report(ANode.Line, ANode.Col + Offset, Length(Name), ANode.FileIndex, ASymbol, ADeclaration, ACall, False);
 end;
@@ -1125,6 +1273,24 @@ begin
 end;
 
 // Reports the names inside a type.
+// The parameter names of a procedural type or an indexed property: declared for the length of their list.
+procedure TResolver.ParameterNames(ANode: TNode);
+var
+  Mark: Integer;
+begin
+  Mark := FLocals.Count;
+  for var I := 0 to ANode.Count - 1 do
+  begin
+    var Param := ANode[I];
+    if Param.Kind = nkParam then
+      Declare(skParam, Param, nil, Param.Name);
+    for var J := 0 to Param.Count - 1 do
+      TypeTree(Param[J]);
+  end;
+  while FLocals.Count > Mark do
+    FLocals.Delete(FLocals.Count - 1);
+end;
+
 procedure TResolver.TypeTree(ANode: TNode);
 var
   I: Integer;
@@ -1132,6 +1298,12 @@ begin
   if ANode = nil then
     Exit;
   case ANode.Kind of
+    nkParams:
+      ParameterNames(ANode);
+    nkDirective:
+      // "message WM_PAINT", "dispid 1".
+      for I := 0 to ANode.Count - 1 do
+        Eval(ANode[I]);
     nkTypeName:
       TypeName(ANode);
     nkRoutine:
@@ -1246,8 +1418,13 @@ begin
     end;
   end;
   Report(ANode, Symbol, True, False);
+  // The names between "<" and ">" of the declaration.
+  if (Symbol <> nil) and (Symbol.Members <> nil) then
+    for var Member in Symbol.Members do
+      if (Member.Kind = skTypeParam) and (Member.Node <> nil) then
+        Report(Member.Node, Member, True, False);
   Saved := FClass;
-  if (Symbol <> nil) and (Symbol.Kind <> skType) then
+  if (Symbol <> nil) and ((Symbol.Kind <> skType) or (Symbol.GenericParams <> nil)) then
     FClass := Symbol;
   try
     for I := 0 to ANode.Count - 1 do
@@ -1377,7 +1554,9 @@ begin
         else
           Qualifier := Qualifier.FindMember(ANode[I].Name);
         Report(ANode[I], Qualifier, False, False);
-      end;
+      end
+      else if ANode[I].Kind = nkDirective then
+        TypeTree(ANode[I]);
     if (Symbol.Parent <> nil) and Symbol.Parent.IsType then
       FClass := Symbol.Parent;
     FRoutine := Symbol;
@@ -1684,6 +1863,23 @@ begin
     Exit(nil);
   Report(ANode, ASymbol, False, ASymbol.IsRoutine);
   Result := TypeOfSymbol(ASymbol, AOwner);
+  // "Max(A, B)" without type arguments: the parameter of the result type shows what it stands for.
+  if (Result <> nil) and ASymbol.IsRoutine and (Result.Symbol <> nil) and (Result.Symbol.Kind = skTypeParam) and
+    (ASymbol.Members <> nil) and (Length(FArgumentTypes) = AArguments) then
+  begin
+    var Index := 0;
+    for var Member in ASymbol.Members do
+    begin
+      if Member.Kind <> skParam then
+        Continue;
+      // "nil" says nothing about the type.
+      if (Index <= High(FArgumentTypes)) and (FArgumentTypes[Index] <> nil) and (Member.TypeRef <> nil) and
+        not ((FArgumentTypes[Index].Kind = vtPointer) and (FArgumentTypes[Index].Element = nil)) and
+        SameText(Member.TypeRef.Name, Result.Symbol.Name) then
+        Exit(FArgumentTypes[Index]);
+      Inc(Index);
+    end;
+  end;
   if (AArguments < 0) or (Result = nil) then
     Exit;
   // A call: a type name casts, a variable of a procedural type is called.
@@ -1736,12 +1932,30 @@ begin
     Base := Eval(ANode[0]);
   if Base = nil then
     Exit(nil);
+  // "Factory.Name": a function reference is called before its member is taken.
+  if (Base.Kind = vtProc) and (Base.Element <> nil) then
+    Base := Base.Element;
+  if Base.Kind = vtUnit then
+  begin
+    var Used := UnitModel(Base.Name);
+    var Part := ANode[0];
+    while (Used <> nil) and (Part.Kind in [nkIdentifier, nkMember]) do
+    begin
+      Report(Part, Used.UnitSymbol, False, False);
+      if Part.Kind = nkIdentifier then
+        Break;
+      Part := Part[0];
+    end;
+  end;
   Symbol := FindMember(Base, ANode.Name, AArguments, AArity);
   if Symbol = nil then
   begin
     // Members every class reference and interface have without declaring them.
     if SameText(ANode.Name, 'Create') and (Base.Kind = vtMeta) then
       Exit(NewVal(vtInstance, Base.Symbol));
+    // Dynamic arrays have a constructor of the compiler.
+    if SameText(ANode.Name, 'Create') and (Base.Kind = vtArray) then
+      Exit(Base);
     // Members of an unknown type say nothing about the name.
     if (Base.Kind in [vtInstance, vtMeta, vtUnit]) then
       Miss(ANode);
@@ -1799,16 +2013,25 @@ begin
         begin
           var First: TVal := nil;
           var Second: TVal := nil;
+          var Types: TArray<TVal>;
+          SetLength(Types, ANode.Count - 1);
           for I := 1 to ANode.Count - 1 do
           begin
             Value := Eval(ANode[I]);
+            Types[I - 1] := Value;
             if I = 1 then
               First := Value
             else if I = 2 then
               Second := Value;
           end;
           var Callee := ANode[0];
-          Result := Eval(Callee, ANode.Count - 1);
+          var Outer := FArgumentTypes;
+          FArgumentTypes := Types;
+          try
+            Result := Eval(Callee, ANode.Count - 1);
+          finally
+            FArgumentTypes := Outer;
+          end;
           // Intrinsics of the compiler have no declaration.
           if (Result = nil) and (Callee.Kind = nkIdentifier) then
           begin
@@ -1936,7 +2159,14 @@ begin
               Arguments.Add(TypeOfRef(FModel.RefOfNode(ANode[I], FClass), FClass, nil));
             end;
             Result := Value;
-            if (Value <> nil) and (Value.Kind in [vtMeta, vtInstance]) and (Value.Symbol <> nil) and
+            // "TArray<string>.Create" names an array type of the compiler.
+            if (Target.Kind = nkIdentifier) and SameText(Target.Name, 'TArray') and (Arguments.Count = 1) and
+              ((Value = nil) or (Value.Kind in [vtBuiltin, vtArray])) then
+            begin
+              Result := NewVal(vtArray);
+              Result.Element := Arguments[0];
+            end
+            else if (Value <> nil) and (Value.Kind in [vtMeta, vtInstance]) and (Value.Symbol <> nil) and
               (Value.Symbol.GenericParams <> nil) then
             begin
               Result := NewVal(Value.Kind, Value.Symbol);
@@ -1946,7 +2176,7 @@ begin
                   Result.Bindings.AddOrSetValue(LowerCase(Value.Symbol.GenericParams[I]), Arguments[I]);
             end
             // A generic method whose result is its type parameter: "Get<TForm>".
-            else if (Value <> nil) and (Value.Kind = vtMeta) and (Value.Symbol <> nil) and
+            else if (Value <> nil) and (Value.Kind in [vtMeta, vtInstance]) and (Value.Symbol <> nil) and
               (Value.Symbol.Kind = skTypeParam) and (Arguments.Count > 0) then
               Result := Arguments[0];
           finally

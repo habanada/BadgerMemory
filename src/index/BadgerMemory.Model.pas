@@ -16,7 +16,7 @@ type
     skTypeParam, skBuiltin);
   TVisibility = (visPublic, visPublished, visProtected, visStrictProtected, visPrivate, visStrictPrivate);
   TSymbolFlag = (sfClassMember, sfOverload, sfVirtual, sfOverride, sfAbstract, sfDeprecated, sfDefaultProperty,
-    sfInterface, sfExternal, sfFunction);
+    sfInterface, sfExternal, sfFunction, sfStrongAlias);
   TSymbolFlags = set of TSymbolFlag;
 
   TTypeForm = (tfNamed, tfArray, tfSet, tfPointer, tfClassOf, tfFile, tfProc, tfRange, tfInline);
@@ -859,6 +859,8 @@ begin
       TypeNode := Child;
   end;
   Symbol := FModel.NewSymbol(skType, ANode.Name, ANode, AParent);
+  if ANode.HasDirective('type') then
+    Include(Symbol.Flags, sfStrongAlias);
   if ANode.HasDirective('deprecated') then
     Include(Symbol.Flags, sfDeprecated);
   if Generics <> nil then
@@ -911,7 +913,7 @@ begin
       if (Symbol.HelperFor <> nil) then
         Symbol.Signature := Symbol.Signature + ' for ' + Symbol.HelperFor.Text;
       // The values of an enumeration are known without the name of the type.
-      if (Symbol.Kind = skEnum) and (Symbol.Members <> nil) then
+      if (Symbol.Kind = skEnum) and (Symbol.Members <> nil) and not TypeNode.HasDirective('scoped') then
         for I := 0 to Symbol.Members.Count - 1 do
           if Symbol.Members[I].Kind = skEnumValue then
             if (AParent <> nil) and (AParent.Kind <> skUnit) then
@@ -993,7 +995,8 @@ begin
           for J := 0 to Child.Count - 1 do
             AType.Ancestors.Add(BuildTypeRef(FModel, Child[J], AType.Parent));
         end;
-      nkTypeName:
+      // "for string" is a node of its own kind.
+      nkTypeName, nkStringType:
         AType.HelperFor := BuildTypeRef(FModel, Child, AType.Parent);
       nkVisibility:
         if Child.Name = 'public' then

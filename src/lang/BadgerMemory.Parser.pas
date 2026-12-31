@@ -76,6 +76,8 @@ type
     // Declarations
     procedure ParseDeclarations(AParent: TNode; AContext: TRoutineContext);
     function ParseDeclaration(AParent: TNode; AContext: TRoutineContext): Boolean;
+    procedure JoinControlCharacters;
+    function IsOperatorHeading: Boolean;
     procedure ParseTypeSection(AParent: TNode);
     procedure ParseTypeDecl(AParent: TNode);
     procedure ParseConstSection(AParent: TNode; AKind: TNodeKind);
@@ -712,6 +714,28 @@ begin
       Exit;
 end;
 
+// "^M^J", also with literals in between: "'a'^M'b'".
+procedure TParser.JoinControlCharacters;
+var
+  After: Integer;
+begin
+  while Sym('^') and (Peek.Kind = tkIdentifier) and (Length(Peek.Text) = 1) and (Peek.Col = Cur.Col + 1) do
+  begin
+    Next;
+    After := Cur.Col + 1;
+    Next;
+    if (Cur.Kind = tkString) and (Cur.Col = After) then
+      Next;
+  end;
+end;
+
+// FreePascal: "operator = (A, B: T) : Boolean" behind a section is a declaration of its own.
+function TParser.IsOperatorHeading: Boolean;
+begin
+  Result := FFpc and Word('operator') and (Peek.Text = '=') and (Peek(2).Text = '(') and
+    ((Peek(3).Keyword in [kwConst, kwVar, kwOut]) or (Peek(4).Text = ':') or (Peek(4).Text = ','));
+end;
+
 procedure TParser.ParseTypeSection(AParent: TNode);
 var
   Section: TNode;
@@ -721,6 +745,8 @@ begin
   begin
     if Sym('[') then
       ParseAttributes(Section)
+    else if IsOperatorHeading then
+      Break
     else if (IsName and (Peek.Text <> ':') and (Peek.Text <> ',') and (Peek.Text <> '(') and (Peek.Text <> ';')) and
       ((Peek.Text = '=') or (Peek.Text = '<') or (FFpc and Word('generic') and IsName(1))) then
       ParseTypeDecl(Section)
@@ -781,8 +807,7 @@ begin
     if Sym('[') then
       ParseAttributes(Section)
     // FreePascal: "operator = (A, B: T) : Boolean" behind the constants is a declaration of its own.
-    else if FFpc and Word('operator') and (Peek.Text = '=') and (Peek(2).Text = '(') and
-      (Peek(3).Kind = tkIdentifier) and ((Peek(4).Text = ':') or (Peek(4).Text = ',')) then
+    else if IsOperatorHeading then
       Break
     else if IsName and ((Peek.Text = '=') or (Peek.Text = ':')) then
     begin
@@ -1085,6 +1110,7 @@ begin
       end
       else
         Fail('routine name expected');
+      var Part := Peek(-1);      // the last name of the heading
       while True do
       begin
         if Sym('<') then
@@ -1112,17 +1138,13 @@ begin
         if not Sym('.') then
           Break;
         // The qualifying types keep their positions, so that references to them can be found.
-        var Qualifier := TNode.Create(nkIdentifier, Peek(-1).Text);
-        if Peek(-1).Text <> '>' then
-        begin
-          Qualifier.Line := Peek(-1).Line;
-          Qualifier.Col := Peek(-1).Col;
-          Qualifier.FileIndex := Peek(-1).FileIndex;
-        end
-        else
-          Qualifier.Name := '';
+        var Qualifier := TNode.Create(nkIdentifier, Part.Text);
+        Qualifier.Line := Part.Line;
+        Qualifier.Col := Part.Col;
+        Qualifier.FileIndex := Part.FileIndex;
         Routine.Add(Qualifier);
         Next;
+        Part := Cur;
         Routine.Line := Cur.Line;
         Routine.Col := Cur.Col;
         // Operators of a record may be named like symbols in FreePascal.
@@ -1516,6 +1538,9 @@ begin
       begin
         Result := Start(nkEnumType);
         try
+          // The values are then known only with the name of the type in front.
+          if FSource.ScopedEnumsAt(FPos) then
+            Result.Add(TNode.Create(nkDirective, 'scoped'));
           Next;
           repeat
             ParseAttributes(Result);
@@ -2547,15 +2572,7 @@ begin
         Result := Start(nkString, Cur.Text);
         Next;
         // "'a'^M" joins control characters to a literal.
-        while Sym('^') and (Peek.Kind = tkIdentifier) and (Length(Peek.Text) = 1) and (Peek.Col = Cur.Col + 1) do
-        begin
-          Next;
-          var After := Cur.Col + 1;
-          Next;
-          // "'a'^M'b'" goes on with a further literal.
-          if (Cur.Kind = tkString) and (Cur.Col = After) then
-            Next;
-        end;
+        JoinControlCharacters;
         Exit;
       end;
   end;
@@ -2666,6 +2683,7 @@ begin
       Next;
       Result.Name := '^' + Cur.Text;
       Next;
+      JoinControlCharacters;
       Finish(Result);
     end
     else if IsName then

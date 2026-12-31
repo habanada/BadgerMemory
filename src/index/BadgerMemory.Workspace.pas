@@ -43,6 +43,7 @@ type
     function Score(const AFile: string; ABase: Integer): Integer;
     function IsRootFile(const AFile: string): Boolean;
     function Load(const AFile: string; AKeepTree: Boolean = False): TUnitModel;
+    function ProfileFor(const AFile, AText: string): TProfile;
   public
     constructor Create(const ASettings: TWorkspaceSettings);
     destructor Destroy; override;
@@ -57,6 +58,8 @@ type
     function ModelWithTree(const AFile: string): TUnitModel;
     // Parses a text as the content of a file without keeping the result. The caller owns it.
     function ParseText(const AFile, AText: string): TUnitModel;
+    // The tokens of a file as the parser sees them; the caller frees the result.
+    function TokensOf(const AFile: string): TPreprocessed;
     // A unit as named in a uses clause; nil if it is unknown.
     function ModelOfUnit(const AName: string): TUnitModel;
     function TextOf(const AFile: string): string;
@@ -384,9 +387,8 @@ begin
     Result := ReadSourceFile(AFile);
 end;
 
-function TWorkspace.ParseText(const AFile, AText: string): TUnitModel;
+function TWorkspace.ProfileFor(const AFile, AText: string): TProfile;
 var
-  Profile: TProfile;
   Dialect: TDialect;
   Name: string;
 begin
@@ -395,11 +397,32 @@ begin
     Dialect := dlFpc
   else
     Dialect := DetectDialect(AText, AFile);
-  Profile := TProfile.Create(Dialect, not FSettings.Win32);
+  Result := TProfile.Create(Dialect, not FSettings.Win32);
+  for Name in FSettings.Defines do
+    Result.Define(Name);
+  Result.IncludePaths.AddStrings(FIncludes);
+end;
+
+function TWorkspace.TokensOf(const AFile: string): TPreprocessed;
+var
+  Text: string;
+  Profile: TProfile;
+begin
+  Text := TextOf(AFile);
+  Profile := ProfileFor(AFile, Text);
   try
-    for Name in FSettings.Defines do
-      Profile.Define(Name);
-    Profile.IncludePaths.AddStrings(FIncludes);
+    Result := Preprocess(Text, AFile, Profile);
+  finally
+    Profile.Free;
+  end;
+end;
+
+function TWorkspace.ParseText(const AFile, AText: string): TUnitModel;
+var
+  Profile: TProfile;
+begin
+  Profile := ProfileFor(AFile, AText);
+  try
     Result := TUnitModel.Create(ParseSource(AText, AFile, Profile), AFile);
   finally
     Profile.Free;

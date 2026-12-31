@@ -50,11 +50,14 @@ type
 
   TPreprocessed = class
   public
+    // Token indexes at which {$SCOPEDENUMS} switches, on at the first one.
+    ScopedChanges: TList<Integer>;
     Files: TStringList;          // index 0 is the main file
     Tokens: TList<TToken>;       // ends with one tkEof
     Comments: TList<TComment>;
     Diagnostics: TList<TDiagnostic>;
     Dialect: TDialect;
+    function ScopedEnumsAt(AToken: Integer): Boolean;
     constructor Create;
     destructor Destroy; override;
     procedure Report(AFileIndex, ALine, ACol: Integer; const AMessage: string);
@@ -92,11 +95,14 @@ type
     FNested: Boolean;
     FDepth: Integer;
     FExpanding: TList<string>;
+    FSwitches: TDictionary<Char, Boolean>;   // as set by {$R+} and the like
     function Reading: Boolean;
     procedure ProcessSource(const ASource: string; AFileIndex: Integer);
     procedure Directive(const AToken: TToken; ALexer: TLexer);
     procedure Include(const AName: string; const AToken: TToken);
     function Evaluate(const AExpression: string; const AToken: TToken): Boolean;
+    procedure Switches(const AText: string);
+    function SwitchState(const AText: string): Boolean;
     procedure Emit(const AToken: TToken);
   public
     constructor Create(AResult: TPreprocessed; AProfile: TProfile);
@@ -110,6 +116,9 @@ type
     FToken: TToken;
     FDefines: TDictionary<string, string>;
     FProfile: TProfile;
+    FSeen: TList<TToken>;    // the source read so far
+    // True if the file declares the name above; AValue is its number, if it is a numeric constant.
+    function DeclaredBefore(const AName: string; out AValue: Double): Boolean;
     procedure Next;
     function Primary: Double;
     function Unary: Double;
@@ -117,7 +126,8 @@ type
     function Sum: Double;
     function Comparison: Double;
   public
-    constructor Create(const AText: string; ADefines: TDictionary<string, string>; AProfile: TProfile);
+    constructor Create(const AText: string; ADefines: TDictionary<string, string>; AProfile: TProfile;
+      ASeen: TList<TToken>);
     destructor Destroy; override;
     function Value: Double;
   end;
@@ -185,11 +195,22 @@ end;
 
 { TPreprocessed }
 
+function TPreprocessed.ScopedEnumsAt(AToken: Integer): Boolean;
+var
+  Change: Integer;
+begin
+  Result := False;
+  for Change in ScopedChanges do
+    if Change <= AToken then
+      Result := not Result;
+end;
+
 constructor TPreprocessed.Create;
 begin
   inherited Create;
   Files := TStringList.Create;
   Tokens := TList<TToken>.Create;
+  ScopedChanges := TList<Integer>.Create;
   Comments := TList<TComment>.Create;
   Diagnostics := TList<TDiagnostic>.Create;
 end;
@@ -199,6 +220,7 @@ begin
   Diagnostics.Free;
   Comments.Free;
   Tokens.Free;
+  ScopedChanges.Free;
   Files.Free;
   inherited;
 end;
@@ -220,8 +242,10 @@ end;
 
 { TExpression }
 
-constructor TExpression.Create(const AText: string; ADefines: TDictionary<string, string>; AProfile: TProfile);
+constructor TExpression.Create(const AText: string; ADefines: TDictionary<string, string>; AProfile: TProfile;
+  ASeen: TList<TToken>);
 begin
+  FSeen := ASeen;
   inherited Create;
   FLexer := TLexer.Create(AText);
   FDefines := ADefines;
@@ -242,10 +266,32 @@ begin
   until FToken.Kind <> tkComment;
 end;
 
+function TExpression.DeclaredBefore(const AName: string; out AValue: Double): Boolean;
+var
+  I: Integer;
+  Following: string;
+begin
+  Result := False;
+  AValue := 0;
+  for I := FSeen.Count - 1 downto 1 do
+    if SameText(FSeen[I].Text, AName) and (I + 1 < FSeen.Count) then
+    begin
+      Following := FSeen[I + 1].Text;
+      if (Following = '=') and (I + 2 < FSeen.Count) and (FSeen[I + 2].Kind = tkNumber) then
+      begin
+        TryStrToFloat(FSeen[I + 2].Text.Replace('_', ''), AValue, TFormatSettings.Invariant);
+        Exit(True);
+      end;
+      if (Following = '=') or (Following = ':') or (FSeen[I - 1].Keyword in [kwProcedure, kwFunction]) then
+        Exit(True);
+    end;
+end;
+
 function TExpression.Primary: Double;
 var
   Name, Argument: string;
   Depth: Integer;
+  Constant: Double;
 begin
   Result := 0;
   if FToken.IsSymbol('(') then
@@ -285,8 +331,8 @@ begin
       if Name = 'defined' then
         Result := Ord(FDefines.ContainsKey(Argument))
       else if Name = 'declared' then
-        // Without the units of the compiler nothing is known to be declared.
-        Result := 0
+        // Only the declarations of this file are known here.
+        Result := Ord(DeclaredBefore(Argument, Constant))
       else if Name = 'sizeof' then
       begin
         if (Argument = 'byte') or (Argument = 'ansichar') then
@@ -318,7 +364,10 @@ begin
       if not TryStrToFloat(FDefines[Name], Result, TFormatSettings.Invariant) then
         // MacPas sets switches with "{$setc NAME := FALSE}".
         Result := Ord(not SameText(FDefines[Name], 'false'));
-    end;
+    end
+    // A numeric constant declared above.
+    else if DeclaredBefore(Name, Constant) then
+      Result := Constant;
   end
   else if FToken.Kind <> tkEof then
     Next;
@@ -440,6 +489,7 @@ constructor TRun.Create(AResult: TPreprocessed; AProfile: TProfile);
 var
   Pair: TPair<string, string>;
 begin
+  FSwitches := TDictionary<Char, Boolean>.Create;
   inherited Create;
   FResult := AResult;
   FProfile := AProfile;
@@ -454,6 +504,7 @@ end;
 
 destructor TRun.Destroy;
 begin
+  FSwitches.Free;
   FExpanding.Free;
   FStack.Free;
   FDefines.Free;
@@ -538,11 +589,39 @@ begin
   end;
 end;
 
+// "R+" or "R+,Q-"; anything else in the directive is no switch.
+procedure TRun.Switches(const AText: string);
+var
+  Part: string;
+begin
+  for Part in AText.Split([',']) do
+  begin
+    var Item := Part.Trim;
+    if (Length(Item) = 2) and Item[1].IsLetter and CharInSet(Item[2], ['+', '-']) then
+      FSwitches.AddOrSetValue(UpCase(Item[1]), Item[2] = '+');
+  end;
+end;
+
+// The argument of {$IFOPT}; switches never set count as off.
+function TRun.SwitchState(const AText: string): Boolean;
+var
+  Item: string;
+  State: Boolean;
+begin
+  Item := AText.Trim;
+  Result := False;
+  if Length(Item) < 2 then
+    Exit;
+  if not FSwitches.TryGetValue(UpCase(Item[1]), State) then
+    State := False;
+  Result := State = (Item[2] = '+');
+end;
+
 function TRun.Evaluate(const AExpression: string; const AToken: TToken): Boolean;
 var
   Expression: TExpression;
 begin
-  Expression := TExpression.Create(AExpression, FDefines, FProfile);
+  Expression := TExpression.Create(AExpression, FDefines, FProfile, FResult.Tokens);
   try
     Result := Expression.Value <> 0;
   finally
@@ -629,6 +708,13 @@ begin
         Name := 'UNDEF';
     end;
 
+  if (Name = 'SCOPEDENUMS') and Reading and
+    ((SameText(Rest, 'ON') or (Rest = '+')) <> Odd(FResult.ScopedChanges.Count)) then
+    FResult.ScopedChanges.Add(FResult.Tokens.Count);
+
+  if (Length(Name) = 1) and Reading then
+    Switches(Name + Rest);
+
   if MatchStr(Name, ['IFDEF', 'IFNDEF', 'IF', 'IFOPT']) then
   begin
     Block.Outer := Reading;
@@ -641,8 +727,9 @@ begin
       else if Name = 'IFNDEF' then
         Condition := not FDefines.ContainsKey(Key)
       else if Name = 'IF' then
-        Condition := Evaluate(Rest, AToken);
-      // {$IFOPT} asks for switch states; the defaults are off.
+        Condition := Evaluate(Rest, AToken)
+      else
+        Condition := SwitchState(Rest);
     end;
     Block.Active := Condition;
     Block.Taken := Condition;

@@ -367,6 +367,16 @@ begin
       Advance;
     Result.Kind := tkComment;
   end
+  else if C = '`' then
+  begin
+    // A multiline literal of FreePascal trunk.
+    Advance;
+    while (FPos <= FLength) and (At(0) <> '`') do
+      Advance;
+    if At(0) = '`' then
+      Advance;
+    Result.Kind := tkString;
+  end
   else if C = '"' then
   begin
     // Only inline assembly writes double quotes.

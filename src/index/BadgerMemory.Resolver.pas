@@ -190,7 +190,8 @@ const
     'ucs4char');
   IntegerRoutines: array[0..6] of string = ('length', 'ord', 'high', 'low', 'sizeof', 'pos', 'trunc');
   ArgumentRoutines: array[0..6] of string = ('copy', 'pred', 'succ', 'abs', 'sqr', 'default', 'concat');
-  OtherRoutines: array[0..88] of string = ('inc', 'dec', 'exit', 'break', 'continue', 'write', 'writeln', 'read',
+  OtherRoutines: array[0..95] of string = ('gettypekind', 'ismanagedtype', 'isconstvalue', 'hasweakref',
+    'isdestroyingcontext', 'openstring', 'sealed', 'inc', 'dec', 'exit', 'break', 'continue', 'write', 'writeln', 'read',
     'readln', 'new', 'dispose', 'setlength', 'include', 'exclude', 'fillchar', 'move', 'str', 'val', 'insert',
     'delete', 'assigned', 'typeinfo', 'halt', 'nameof', 'round', 'chr', 'atomicincrement', 'atomicdecrement',
     'atomicexchange', 'atomiccmpexchange', 'getmem', 'freemem', 'reallocmem', 'addr', 'slice', 'maxint', 'maxlongint', 'odd', 'setstring', 'eof', 'pi',

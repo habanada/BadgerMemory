@@ -81,7 +81,7 @@ type
 implementation
 
 uses
-  System.IOUtils, System.StrUtils, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports, BadgerMemory.Diagnose, BadgerMemory.Refactor, BadgerMemory.Generate, BadgerMemory.Resolver, BadgerMemory.Model, BadgerMemory.Tools, System.RegularExpressions;
+  System.IOUtils, System.StrUtils, System.Math, BadgerMemory.Lint, BadgerMemory.Files, BadgerMemory.Imports, BadgerMemory.Diagnose, BadgerMemory.Refactor, BadgerMemory.Generate, BadgerMemory.Resolver, BadgerMemory.Model, BadgerMemory.Tools, System.RegularExpressions;
 
 const
   MaxTargets = 5;
@@ -657,7 +657,7 @@ begin
       for var Problem in Diagnose(FWorkspace, Item) do
       begin
         Inc(Count);
-        if Count <= 200 then
+        if Count <= Max(200, FMaxLines) then
           Output.AppendLine(Format('%s(%d,%d): %s [%s]', [Item, Problem.Line, Problem.Col, Problem.Message,
             Problem.Rule]));
       end;
@@ -1022,7 +1022,25 @@ begin
   var Code := BuildProject(FullPath(AProject), APlatform, AConfig, AIde, Lines);
   Result := Code = 0;
   var Log := string.Join(#10, Lines);
-  AText := Log + #10;
+  // Each message is followed by the line it points to, so that the file need not be opened.
+  var Folder := ExtractFileDir(FullPath(AProject));
+  AText := '';
+  for var Line in Lines do
+  begin
+    AText := AText + Line + #10;
+    var Match := TRegEx.Match(Line, '\]\s+([^()\[\]]+\.(?:pas|dpr|dpk|inc))\((\d+)\):');
+    if not Match.Success then
+      Continue;
+    var Source := TPath.Combine(Folder, Match.Groups[1].Value);
+    if not TFile.Exists(Source) then
+      Source := FWorkspace.FileOfUnit(ChangeFileExt(ExtractFileName(Match.Groups[1].Value), ''));
+    if not TFile.Exists(Source) then
+      Continue;
+    var Number := StrToInt(Match.Groups[2].Value);
+    var Text := LineOf(Source, Number).Trim;
+    if Text <> '' then
+      AText := AText + Format('      %d: %s'#10, [Number, Text]);
+  end;
   if Code > 1 then
     Exit;
   // A project that never failed gets no database.
@@ -1030,7 +1048,26 @@ begin
     Exit;
   Store.ImportLog(Log, Added, Fixed);
   if Fixed > 0 then
+  begin
     AText := AText + Format('%d earlier errors are gone'#10, [Fixed]);
+    // The memory is only worth something if it says what helped.
+    var Entries := Store.Errors('', 50);
+    // One question for each message that has no solution yet.
+    var Known: TArray<string> := nil;
+    for var Entry in Entries do
+      if Entry.Solution <> '' then
+        Known := Known + [Entry.Code + Entry.Message];
+    var Asked := 0;
+    for var Entry in Entries do
+      if (Entry.Fixed <> '') and (Entry.Solution = '') and (Asked < 3) and
+        not MatchText(Entry.Code + Entry.Message, Known) then
+      begin
+        Inc(Asked);
+        Known := Known + [Entry.Code + Entry.Message];
+        AText := AText + Format('record what solved %s in %s: badger solved %d "<text>"'#10,
+          [Entry.Code, Entry.FileName, Entry.Id]);
+      end;
+  end;
   var Seen: TArray<string> := nil;
   for var Match in TRegEx.Matches(Log, '\b[EF]\d{4}\b') do
     if not MatchText(Match.Value, Seen) then

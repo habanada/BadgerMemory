@@ -190,6 +190,13 @@ begin
   Result := nil;
   if IsFormFile(AFile) then
     Exit;
+  // A build for Windows never compiles the API units of other platforms.
+  var Platform := AWorkspace.Settings.Platform;
+  if ((Platform = '') or StartsText('Win', Platform)) and
+    (StartsText('Posix.', ExtractFileName(AFile)) or StartsText('Macapi.', ExtractFileName(AFile)) or
+    StartsText('iOSapi.', ExtractFileName(AFile)) or StartsText('Androidapi.', ExtractFileName(AFile)) or
+    StartsText('Linuxapi.', ExtractFileName(AFile))) then
+    Exit;
   Model := AWorkspace.ModelWithTree(AFile);
   if (Model = nil) or (Model.Parsed.Source.Diagnostics.Count > 0) or
     // The run-time library of FreePascal is not part of the project.

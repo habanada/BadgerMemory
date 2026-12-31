@@ -31,6 +31,24 @@ uses
 const
   PowerShell = 'powershell -NoProfile -ExecutionPolicy Bypass -File ';
 
+// git writes UTF-8, PowerShell the code page of the console.
+function Decoded(const ABytes: TBytes): string;
+begin
+  if ABytes = nil then
+    Exit('');
+  var Page: Cardinal := CP_UTF8;
+  var Flags: Cardinal := MB_ERR_INVALID_CHARS;
+  var Count := MultiByteToWideChar(Page, Flags, @ABytes[0], Length(ABytes), nil, 0);
+  if Count = 0 then
+  begin
+    Page := GetOEMCP;
+    Flags := 0;
+    Count := MultiByteToWideChar(Page, Flags, @ABytes[0], Length(ABytes), nil, 0);
+  end;
+  SetLength(Result, Count);
+  MultiByteToWideChar(Page, Flags, @ABytes[0], Length(ABytes), PChar(Result), Count);
+end;
+
 function RunProgram(const ACommandLine, AFolder: string; ATimeoutMs: Cardinal; out ALines: TArray<string>): Integer;
 var
   Startup: TStartupInfo;
@@ -72,13 +90,10 @@ begin
     finally
       CloseHandle(Target);
     end;
-    try
-      ALines := TFile.ReadAllLines(FileName, TEncoding.UTF8);
-    except
-      // Output in the code page of the console.
-      on EEncodingError do
-        ALines := TFile.ReadAllLines(FileName, TEncoding.ANSI);
-    end;
+    ALines := Decoded(TFile.ReadAllBytes(FileName)).Replace(#13#10, #10).Split([#10]);
+    // The line break at the end does not start another line.
+    if (ALines <> nil) and (ALines[High(ALines)] = '') then
+      SetLength(ALines, Length(ALines) - 1);
     Result := Integer(Code);
   finally
     System.SysUtils.DeleteFile(FileName);

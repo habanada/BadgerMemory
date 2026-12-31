@@ -1,0 +1,262 @@
+// SPDX-FileCopyrightText: 2026 Selahattin Erkoc
+// SPDX-License-Identifier: MIT
+program badger;
+
+{$APPTYPE CONSOLE}
+
+uses
+  System.SysUtils,
+  System.IOUtils,
+  Winapi.Windows,
+  FireDAC.ConsoleUI.Wait,
+  BadgerMemory.Lexer in 'src\lang\BadgerMemory.Lexer.pas',
+  BadgerMemory.Preprocessor in 'src\lang\BadgerMemory.Preprocessor.pas',
+  BadgerMemory.Ast in 'src\lang\BadgerMemory.Ast.pas',
+  BadgerMemory.Parser in 'src\lang\BadgerMemory.Parser.pas',
+  BadgerMemory.Files in 'src\index\BadgerMemory.Files.pas',
+  BadgerMemory.Model in 'src\index\BadgerMemory.Model.pas',
+  BadgerMemory.Workspace in 'src\index\BadgerMemory.Workspace.pas',
+  BadgerMemory.Resolver in 'src\index\BadgerMemory.Resolver.pas',
+  BadgerMemory.Features in 'src\index\BadgerMemory.Features.pas',
+  BadgerMemory.Lint in 'src\index\BadgerMemory.Lint.pas',
+  BadgerMemory.Store in 'src\index\BadgerMemory.Store.pas',
+  BadgerMemory.Check in 'src\index\BadgerMemory.Check.pas',
+  BadgerMemory.Coverage in 'src\index\BadgerMemory.Coverage.pas',
+  BadgerMemory.Commands in 'src\BadgerMemory.Commands.pas',
+  BadgerMemory.Stdio in 'src\server\BadgerMemory.Stdio.pas',
+  BadgerMemory.Lsp in 'src\server\BadgerMemory.Lsp.pas',
+  BadgerMemory.Mcp in 'src\server\BadgerMemory.Mcp.pas';
+
+const
+  Usage =
+    'Code'#10 +
+    '  badger context <name>          declaration and implementation of a type, method or unit'#10 +
+    '  badger find <text>             declarations whose name or signature contains the text'#10 +
+    '  badger references <name>       every use, resolved by type'#10 +
+    '  badger callers <name>          routines that call a routine'#10 +
+    '  badger callees <name>          routines a routine calls'#10 +
+    '  badger impact <name>           what a change affects (--depth <n>, 3)'#10 +
+    '  badger hierarchy <type>        ancestors and descendants'#10 +
+    '  badger dependencies <unit>     units used and units using it'#10 +
+    '  badger outline <file|unit>     declarations of a file'#10 +
+    '  badger at <file:line:column>   what a name stands for'#10 +
+    '  badger lint [<path>]           syntax errors and common mistakes'#10 +
+    'Memory'#10 +
+    '  badger index [<folder>]        create or update the index'#10 +
+    '  badger note|decision|rule <text> [--target <name|file>]'#10 +
+    '  badger notes [<name|file>]     recorded entries, outdated ones marked'#10 +
+    '  badger forget <number>         remove an entry'#10 +
+    '  badger history [<code|text>]   compiler errors and their solutions'#10 +
+    '  badger history-import <log>    record the errors of a build output'#10 +
+    '  badger solved <number> <text>  record how an error was solved'#10 +
+    'Servers'#10 +
+    '  badger lsp                     Language Server Protocol on stdin/stdout'#10 +
+    '  badger mcp                     Model Context Protocol on stdin/stdout'#10 +
+    'Parser'#10 +
+    '  badger parse <path>            syntax errors of a tree and timing'#10 +
+    '  badger coverage <folder>       share of names the resolver finds'#10 +
+    ''#10 +
+    'Options: --root <folder>  --db <file>  --max <lines>  --depth <n>  --fpc'#10 +
+    'Exit code: 0 ok, 1 nothing found, 2 wrong call or error.';
+
+var
+  Command, Argument, Second, Root, Database, Target: string;
+  MaxLines: Integer = 200;
+  Depth: Integer = 3;
+  Fpc: Boolean;
+
+procedure ReadArguments;
+var
+  I: Integer;
+  Value: string;
+
+  function Following: string;
+  begin
+    if I >= ParamCount then
+      raise EArgumentException.Create(Value + ' needs a value');
+    Inc(I);
+    Result := ParamStr(I);
+  end;
+
+begin
+  I := 1;
+  while I <= ParamCount do
+  begin
+    Value := ParamStr(I);
+    if Value = '--root' then
+      Root := Following
+    else if Value = '--db' then
+      Database := Following
+    else if Value = '--max' then
+      MaxLines := StrToInt(Following)
+    else if Value = '--depth' then
+      Depth := StrToInt(Following)
+    else if Value = '--target' then
+      Target := Following
+    else if Value = '--fpc' then
+      Fpc := True
+    else if Command = '' then
+      Command := LowerCase(Value)
+    else if Argument = '' then
+      Argument := Value
+    else if Second = '' then
+      Second := Value
+    else
+      raise EArgumentException.Create('unexpected argument: ' + Value);
+    Inc(I);
+  end;
+end;
+
+// The nearest folder at or above the current one that holds an index or a repository.
+function ProjectRoot: string;
+var
+  Folder, Parent: string;
+begin
+  Folder := GetCurrentDir;
+  repeat
+    if TDirectory.Exists(TPath.Combine(Folder, '.badger')) or TDirectory.Exists(TPath.Combine(Folder, '.git')) then
+      Exit(Folder);
+    Parent := ExtractFileDir(Folder);
+    if (Parent = '') or SameText(Parent, Folder) then
+      Exit(GetCurrentDir);
+    Folder := Parent;
+  until False;
+end;
+
+procedure Need(const AValue: string);
+begin
+  if AValue = '' then
+    raise EArgumentException.Create(Usage);
+end;
+
+procedure RunSession;
+var
+  Session: TSession;
+  Text: string;
+  Found: Boolean;
+  Added, Fixed: Integer;
+begin
+  Session := TSession.Create(Root, Database, Fpc);
+  try
+    Session.MaxLines := MaxLines;
+    Found := True;
+    Text := '';
+    if Command = 'index' then
+      Found := Session.Index(Text)
+    else if Command = 'notes' then
+      Found := Session.Notes(Argument, '', Text)
+    else if Command = 'history' then
+      Found := Session.History(Argument, Text)
+    else if Command = 'lint' then
+      Found := Session.Lint(Argument, Text)
+    else
+    begin
+      Need(Argument);
+      if Command = 'context' then
+        Found := Session.Context(Argument, Text)
+      else if Command = 'find' then
+        Found := Session.Find(Argument, 50, Text)
+      else if Command = 'references' then
+        Found := Session.References(Argument, Text)
+      else if Command = 'callers' then
+        Found := Session.Callers(Argument, Text)
+      else if Command = 'callees' then
+        Found := Session.Callees(Argument, Text)
+      else if Command = 'impact' then
+        Found := Session.Impact(Argument, Depth, Text)
+      else if Command = 'hierarchy' then
+        Found := Session.Hierarchy(Argument, Text)
+      else if Command = 'dependencies' then
+        Found := Session.Dependencies(Argument, Text)
+      else if Command = 'outline' then
+        Found := Session.Outline(Argument, Text)
+      else if Command = 'at' then
+        Found := Session.At(Argument, Text)
+      else if (Command = 'note') or (Command = 'decision') or (Command = 'rule') then
+        Text := Format('recorded as #%d'#10, [Session.Store.AddNote(Command, Target, Argument)])
+      else if Command = 'forget' then
+        Found := Session.Store.RemoveNote(StrToInt64(Argument))
+      else if Command = 'solved' then
+      begin
+        Need(Second);
+        Found := Session.Store.SolveError(StrToInt64(Argument), Second);
+      end
+      else if Command = 'history-import' then
+      begin
+        Session.Store.ImportLog(TFile.ReadAllText(Argument), Added, Fixed);
+        Text := Format('%d new errors, %d marked as fixed'#10, [Added, Fixed]);
+      end
+      else
+        raise EArgumentException.Create(Usage);
+    end;
+    if Found then
+      Write(Text)
+    else
+    begin
+      Writeln(ErrOutput, 'nothing found for ', Argument);
+      ExitCode := 1;
+    end;
+  finally
+    Session.Free;
+  end;
+end;
+
+procedure Run;
+var
+  Options: TParseOptions;
+  Failed: Integer;
+begin
+  ReadArguments;
+  Need(Command);
+  if Command = 'parse' then
+  begin
+    Need(Argument);
+    Options := Default(TParseOptions);
+    Options.MaxShown := 100;
+    Options.ForceFpc := Fpc;
+    Write(ParseReport(Argument, Options, Failed));
+    if Failed > 0 then
+      ExitCode := 1;
+    Exit;
+  end;
+  if Command = 'coverage' then
+  begin
+    Need(Argument);
+    Write(CoverageReport(Argument, 40));
+    Exit;
+  end;
+  if (Command = 'index') and (Argument <> '') then
+    Root := Argument;
+  if Root = '' then
+    Root := ProjectRoot;
+  if Command = 'lsp' then
+    ExitCode := RunLanguageServer
+  else if Command = 'mcp' then
+    ExitCode := RunMcpServer(Root, Database, Fpc)
+  else
+  begin
+    if not TDirectory.Exists(Root) then
+      raise EArgumentException.Create('no such folder: ' + Root);
+    RunSession;
+  end;
+end;
+
+begin
+  SetConsoleOutputCP(CP_UTF8);
+  SetTextCodePage(Output, CP_UTF8);
+  SetTextCodePage(ErrOutput, CP_UTF8);
+  try
+    Run;
+  except
+    on E: EArgumentException do
+    begin
+      Writeln(ErrOutput, E.Message);
+      ExitCode := 2;
+    end;
+    on E: Exception do
+    begin
+      Writeln(ErrOutput, E.ClassName, ': ', E.Message);
+      ExitCode := 2;
+    end;
+  end;
+end.

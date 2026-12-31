@@ -1,0 +1,744 @@
+// SPDX-FileCopyrightText: 2026 Selahattin Erkoc
+// SPDX-License-Identifier: MIT
+unit MemoryTests;
+
+interface
+
+uses
+  System.SysUtils, DUnitX.TestFramework, BadgerMemory.Ast, BadgerMemory.Parser, BadgerMemory.Preprocessor,
+  BadgerMemory.Workspace, BadgerMemory.Features, BadgerMemory.Lint, BadgerMemory.Commands;
+
+type
+  [TestFixture]
+  TParserTests = class
+  private
+    function Parse(const ALines: array of string; AFpc: Boolean): TParseResult;
+    procedure Accepts(const ALines: array of string; AFpc: Boolean = False);
+  public
+    [Test]
+    procedure Delphi12MultilineString;
+    [Test]
+    procedure Delphi13TernaryAndNegatedOperators;
+    [Test]
+    procedure GenericsAttributesAndAnonymousMethods;
+    [Test]
+    procedure ConditionalCompilationFollowsTheDefines;
+    [Test]
+    procedure FreePascalModes;
+    [Test]
+    procedure FreePascalAliasControlCharactersAndBlocks;
+    [Test]
+    procedure SubrangeBoundsStopBeforeTheInitialValue;
+    [Test]
+    procedure AnErrorIsReportedAndParsingGoesOn;
+    [Test]
+    procedure ExpressionText;
+  end;
+
+  // A small project on disk; positions in it are found by their text.
+  TProjectTests = class
+  private
+    FFolder: string;
+  protected
+    function File_(const AName: string): string;
+    procedure Put(const AName: string; const ALines: array of string);
+    // Line and column of the first occurrence of a text, AOffset characters into it.
+    procedure Place(const AName, AText: string; out ALine, ACol: Integer; AOffset: Integer = 0);
+    procedure WriteShapes;
+  public
+    [Setup]
+    procedure Setup; virtual;
+    [TearDown]
+    procedure TearDown; virtual;
+  end;
+
+  [TestFixture]
+  TFeatureTests = class(TProjectTests)
+  private
+    FWorkspace: TWorkspace;
+    FFeatures: TFeatures;
+    function At(const AName, AText: string; AOffset: Integer = 0): TSymbolInfo;
+  public
+    [Setup]
+    procedure Setup; override;
+    [TearDown]
+    procedure TearDown; override;
+    [Test]
+    procedure DefinitionAcrossUnits;
+    [Test]
+    procedure InferredAndLoopVariables;
+    [Test]
+    procedure OverloadsAreToldApartByArguments;
+    [Test]
+    procedure HelpersGenericsAndWith;
+    [Test]
+    procedure ReferencesIgnoreSameNames;
+    [Test]
+    procedure ImplementationsOfAVirtualMethod;
+    [Test]
+    procedure TypeOfAVariable;
+    [Test]
+    procedure TheFirstMemberOfAClassIsNoClassMethod;
+    [Test]
+    procedure CompletionHidesWhatIsNotVisible;
+    [Test]
+    procedure InheritedMembersInDeeplyNestedCode;
+    [Test]
+    procedure RedeclaredPropertiesKeepTheirType;
+    [Test]
+    procedure RecordConstantFieldsAreReferences;
+    [Test]
+    procedure SignatureHelpCountsTheArguments;
+    [Test]
+    procedure RenameChangesBothHeadings;
+    [Test]
+    procedure RenameRefusesForeignNames;
+    [Test]
+    procedure HierarchyAndCallers;
+    [Test]
+    procedure AnUnsavedBufferCounts;
+  end;
+
+  [TestFixture]
+  TLintTests = class(TProjectTests)
+  private
+    function Rules(const ALines: array of string): string;
+  public
+    [Test]
+    procedure LeakWithoutFinally;
+    [Test]
+    procedure ProtectedObjectIsAccepted;
+    [Test]
+    procedure PointerCast;
+    [Test]
+    procedure SwallowedException;
+    [Test]
+    procedure WrongRtlName;
+    [Test]
+    procedure DestructorRules;
+    [Test]
+    procedure UsualIdiomsAreAccepted;
+  end;
+
+  [TestFixture]
+  TMemoryCommandTests = class(TProjectTests)
+  private
+    FSession: TSession;
+  public
+    [Setup]
+    procedure Setup; override;
+    [TearDown]
+    procedure TearDown; override;
+    [Test]
+    procedure ContextShowsOnlyTheRelevantLines;
+    [Test]
+    procedure IndexFollowsChangedAndDeletedFiles;
+    [Test]
+    procedure DependenciesAndFind;
+    [Test]
+    procedure NotesBecomeStale;
+    [Test]
+    procedure BuildLogsFillTheHistory;
+  end;
+
+implementation
+
+uses
+  System.IOUtils, System.Classes;
+
+function Lines(const ALines: array of string): string;
+var
+  Item: string;
+begin
+  Result := '';
+  for Item in ALines do
+    Result := Result + Item + #13#10;
+end;
+
+{ TParserTests }
+
+function TParserTests.Parse(const ALines: array of string; AFpc: Boolean): TParseResult;
+var
+  Profile: TProfile;
+begin
+  if AFpc then
+    Profile := TProfile.Create(dlFpc, True)
+  else
+    Profile := TProfile.Create(dlDelphi, True);
+  try
+    Result := ParseSource(Lines(ALines), 'Sample.pas', Profile);
+  finally
+    Profile.Free;
+  end;
+end;
+
+procedure TParserTests.Accepts(const ALines: array of string; AFpc: Boolean);
+var
+  Parsed: TParseResult;
+  Item: TDiagnostic;
+begin
+  Parsed := Parse(ALines, AFpc);
+  try
+    for Item in Parsed.Source.Diagnostics do
+      Assert.Fail(Format('line %d, column %d: %s', [Item.Line, Item.Col, Item.Message]));
+    Assert.Pass;
+  finally
+    Parsed.Free;
+  end;
+end;
+
+procedure TParserTests.Delphi12MultilineString;
+begin
+  Accepts(['unit Sample;', 'interface', 'const', '  Text = ''''''', '    begin end; (* { ', '    '''''';',
+    'implementation', 'end.']);
+end;
+
+procedure TParserTests.Delphi13TernaryAndNegatedOperators;
+begin
+  Accepts(['unit Sample;', 'interface', 'implementation', 'procedure Run(A: TObject; N: Integer);', 'begin',
+    '  var S := if N > 0 then ''a'' else if N < 0 then ''b'' else ''c'';', '  if A is not TComponent then',
+    '    Exit;', '  if N not in [1, 2] then', '    Writeln(S);', 'end;', 'end.']);
+end;
+
+procedure TParserTests.GenericsAttributesAndAnonymousMethods;
+begin
+  Accepts(['unit Sample;', 'interface', 'type', '  TBox<T: class, constructor> = class', '  public type',
+    '    TItem = record Value: T; end;', '  private', '    [weak] FOwner: TObject;', '  public',
+    '    class function Make<U>(const [ref] A: U): TBox<T>; static;', '  end;', 'implementation',
+    'class function TBox<T>.Make<U>(const A: U): TBox<T>;', 'begin',
+    '  var P: TProc<Integer> := procedure(X: Integer)', '    begin', '    end;', '  Result := TBox<T>.Create;',
+    'end;', 'end.']);
+end;
+
+procedure TParserTests.ConditionalCompilationFollowsTheDefines;
+var
+  Parsed: TParseResult;
+  Tree: string;
+begin
+  Parsed := Parse(['unit Sample;', 'interface', '{$IFDEF MSWINDOWS}', 'var OnWindows: Integer;', '{$ELSE}',
+    'this is not Pascal', '{$ENDIF}', '{$IF CompilerVersion >= 36}', 'var Modern: Integer;', '{$IFEND}',
+    'implementation', 'end.'], False);
+  try
+    Assert.AreEqual(0, Integer(Parsed.Source.Diagnostics.Count));
+    Tree := DumpTree(Parsed.Root);
+    Assert.Contains(Tree, 'OnWindows');
+    Assert.Contains(Tree, 'Modern');
+  finally
+    Parsed.Free;
+  end;
+end;
+
+procedure TParserTests.FreePascalModes;
+begin
+  Accepts(['unit Sample;', '{$mode objfpc}{$H+}', 'interface', 'type', '  TNumbers = specialize TList<Integer>;',
+    '  generic TBox<T> = class', '    Value: T;', '  end;', 'operator + (const A, B: TPoint) R: TPoint;',
+    'implementation', 'operator + (const A, B: TPoint) R: TPoint;', 'begin', '  R := A;', '  R.X += B.X;',
+    'end;', 'end.'], True);
+end;
+
+procedure TParserTests.FreePascalAliasControlCharactersAndBlocks;
+begin
+  Accepts(['unit Sample;', '{$mode objfpc}{$H+}', 'interface', 'type',
+    '  TDone = reference to procedure(Code: Integer) cblock; cdecl;', 'const',
+    '  Message_ = ''first''^m''second'';', 'implementation', 'function Register_: Boolean; alias : ''WSRegister'';',
+    'begin', '  Result := True;', 'end;', 'end.'], True);
+end;
+
+procedure TParserTests.SubrangeBoundsStopBeforeTheInitialValue;
+begin
+  Accepts(['unit Sample;', 'interface', 'const', '  Steps: array[''1''..''3''] of -1..1 = (1, 0, -1);',
+    'var', '  Level: 0..10 - 1 = 3;', 'implementation', 'end.']);
+end;
+
+procedure TParserTests.AnErrorIsReportedAndParsingGoesOn;
+var
+  Parsed: TParseResult;
+begin
+  Parsed := Parse(['unit Sample;', 'interface', 'implementation', 'procedure First;', 'begin', '  X := ;', 'end;',
+    'procedure Second;', 'begin', 'end;', 'end.'], False);
+  try
+    Assert.IsTrue(Parsed.Source.Diagnostics.Count > 0);
+    Assert.AreEqual(6, Parsed.Source.Diagnostics[0].Line);
+    Assert.Contains(DumpTree(Parsed.Root), 'Second');
+  finally
+    Parsed.Free;
+  end;
+end;
+
+procedure TParserTests.ExpressionText;
+var
+  Parsed: TParseResult;
+begin
+  Parsed := ParseExpressionText('Items[0].Name');
+  try
+    Assert.IsNotNull(Parsed);
+  finally
+    Parsed.Free;
+  end;
+  Assert.IsNull(ParseExpressionText(''));
+end;
+
+{ TProjectTests }
+
+procedure TProjectTests.Setup;
+var
+  Id: TGUID;
+begin
+  CreateGUID(Id);
+  // Beside the program, so that nothing is left in shared temporary folders.
+  FFolder := ExtractFilePath(ParamStr(0)) + 'testdata\' + GUIDToString(Id).Substring(1, 8);
+  ForceDirectories(FFolder);
+end;
+
+procedure TProjectTests.TearDown;
+begin
+  if TDirectory.Exists(FFolder) then
+    TDirectory.Delete(FFolder, True);
+end;
+
+function TProjectTests.File_(const AName: string): string;
+begin
+  Result := FFolder + '\' + AName;
+end;
+
+procedure TProjectTests.Put(const AName: string; const ALines: array of string);
+begin
+  TFile.WriteAllText(File_(AName), Lines(ALines), TEncoding.UTF8);
+end;
+
+procedure TProjectTests.Place(const AName, AText: string; out ALine, ACol: Integer; AOffset: Integer);
+var
+  Source: TStringList;
+  I, Position: Integer;
+begin
+  Source := TStringList.Create;
+  try
+    Source.LoadFromFile(File_(AName));
+    for I := 0 to Source.Count - 1 do
+    begin
+      Position := Pos(AText, Source[I]);
+      if Position > 0 then
+      begin
+        ALine := I + 1;
+        ACol := Position + AOffset;
+        Exit;
+      end;
+    end;
+  finally
+    Source.Free;
+  end;
+  raise Exception.Create('not found in the test source: ' + AText);
+end;
+
+procedure TProjectTests.WriteShapes;
+begin
+  Put('Shapes.pas', [
+    'unit Shapes;', '', 'interface', '', 'uses', '  System.SysUtils, System.Generics.Collections;', '', 'type',
+    '  TShape = class', '  private', '    FName: string;', '  strict private', '    FHidden: Integer;', '  public',
+    '    function Area: Double; virtual; abstract;', '    function Describe(APrecision: Integer = 2): string;',
+    '    procedure Scale(AFactor: Double); overload;', '    procedure Scale(AFactorX, AFactorY: Double); overload;',
+    '    property Name: string read FName;', '  end;', '', '  TCircle = class(TShape)', '  public',
+    '    Radius: Double;', '    function Area: Double; override;', '  end;', '',
+    '  TShapeHelper = class helper for TShape', '    function Twice: Double;', '  end;', '',
+    'function TotalArea(AShapes: TList<TShape>): Double;', '', 'implementation', '',
+    'function TShape.Describe(APrecision: Integer): string;', 'begin',
+    '  Result := Format(''%s %.*f'', [Name, APrecision, Area]);', 'end;', '',
+    'procedure TShape.Scale(AFactor: Double);', 'begin', '  Scale(AFactor, AFactor);', 'end;', '',
+    'procedure TShape.Scale(AFactorX, AFactorY: Double);', 'begin', 'end;', '', 'function TCircle.Area: Double;',
+    'begin', '  Result := Pi * Sqr(Radius);', 'end;', '', 'function TShapeHelper.Twice: Double;', 'begin',
+    '  Result := 2 * Area;', 'end;', '', 'function TotalArea(AShapes: TList<TShape>): Double;', 'begin',
+    '  Result := 0;', '  for var Shape in AShapes do', '    Result := Result + Shape.Area;', 'end;', '', 'end.']);
+  Put('Main.pas', [
+    'unit Main;', '', 'interface', '', 'implementation', '', 'uses', '  System.Generics.Collections, Shapes;', '',
+    'type', '  TOther = record', '    Name: string;', '  end;', '', 'procedure Run;', 'var', '  Other: TOther;',
+    'begin', '  var Items := TList<TShape>.Create;', '  try', '    Items.Add(TCircle.Create);',
+    '    var Total := TotalArea(Items);', '    Other.Name := Items[0].Name;', '    Items[0].Scale(2, 3);',
+    '    Writeln(Items.First.Describe(3), Items[0].Twice, Total);', '    with Items[0] do', '      Scale(4);',
+    '  finally', '    Items.Free;', '  end;', 'end;', '', 'end.']);
+end;
+
+{ TFeatureTests }
+
+procedure TFeatureTests.Setup;
+begin
+  inherited;
+  WriteShapes;
+  FWorkspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  FFeatures := TFeatures.Create(FWorkspace);
+end;
+
+procedure TFeatureTests.TearDown;
+begin
+  FFeatures.Free;
+  FWorkspace.Free;
+  inherited;
+end;
+
+function TFeatureTests.At(const AName, AText: string; AOffset: Integer): TSymbolInfo;
+var
+  Line, Col: Integer;
+begin
+  Place(AName, AText, Line, Col, AOffset);
+  if not FFeatures.SymbolAt(File_(AName), Line, Col, Result) then
+    Assert.Fail('nothing at ' + AText);
+end;
+
+procedure TFeatureTests.DefinitionAcrossUnits;
+var
+  Info: TSymbolInfo;
+begin
+  Info := At('Main.pas', 'TotalArea(Items)');
+  Assert.AreEqual('routine', Info.Kind);
+  Assert.AreEqual(File_('Shapes.pas'), Info.Declaration.FileName);
+  Assert.IsTrue(Info.Implementation_.Line > Info.Declaration.Line);
+  Assert.AreEqual('TCircle', At('Main.pas', 'TCircle.Create').Name);
+  Assert.AreEqual('TShape.Name', At('Main.pas', 'Items[0].Name', 9).Qualified);
+end;
+
+procedure TFeatureTests.InferredAndLoopVariables;
+begin
+  Assert.Contains(At('Main.pas', 'Total :=').Signature, 'Double');
+  Assert.AreEqual('TShape.Area', At('Shapes.pas', 'Shape.Area', 6).Qualified);
+end;
+
+procedure TFeatureTests.OverloadsAreToldApartByArguments;
+begin
+  Assert.Contains(At('Main.pas', 'Scale(2, 3)').Signature, 'AFactorX');
+  Assert.DoesNotContain(At('Main.pas', 'Scale(4)').Signature, 'AFactorX');
+end;
+
+procedure TFeatureTests.HelpersGenericsAndWith;
+begin
+  Assert.AreEqual('TShapeHelper.Twice', At('Main.pas', 'Twice').Qualified);
+  Assert.AreEqual('TShape.Describe', At('Main.pas', 'First.Describe', 6).Qualified);
+  Assert.AreEqual('TShape.Scale', At('Main.pas', 'Scale(4)').Qualified);
+end;
+
+procedure TFeatureTests.ReferencesIgnoreSameNames;
+var
+  Line, Col, Count: Integer;
+  Item: TReference;
+begin
+  Place('Shapes.pas', 'property Name', Line, Col, 9);
+  Count := 0;
+  for Item in FFeatures.References(File_('Shapes.pas'), Line, Col, False) do
+  begin
+    Inc(Count);
+    // "Other.Name" on the same line is a field of another type.
+    if SameText(Item.Location.FileName, File_('Main.pas')) then
+      Assert.IsTrue(Item.Location.Col > 10);
+  end;
+  Assert.AreEqual(2, Count);
+end;
+
+procedure TFeatureTests.ImplementationsOfAVirtualMethod;
+var
+  Line, Col: Integer;
+  Found: TArray<TSymbolInfo>;
+begin
+  Place('Shapes.pas', 'Area: Double; virtual', Line, Col);
+  Found := FFeatures.Implementations(File_('Shapes.pas'), Line, Col);
+  Assert.AreEqual(1, Integer(Length(Found)));
+  Assert.AreEqual('TCircle.Area', Found[0].Qualified);
+end;
+
+procedure TFeatureTests.TypeOfAVariable;
+var
+  Line, Col: Integer;
+  Info: TSymbolInfo;
+begin
+  Place('Main.pas', 'Items.Add', Line, Col);
+  Assert.IsTrue(FFeatures.TypeAt(File_('Main.pas'), Line, Col, Info));
+  Assert.AreEqual('TList', Info.Name);
+end;
+
+procedure TFeatureTests.TheFirstMemberOfAClassIsNoClassMethod;
+begin
+  Put('Small.pas', ['unit Small;', 'interface', 'type', '  TSmall = class', '    function Size: Integer;',
+    '    class function Make: TSmall;', '  end;', 'implementation', 'function TSmall.Size: Integer;', 'begin',
+    '  Result := 0;', 'end;', 'class function TSmall.Make: TSmall;', 'begin', '  Result := TSmall.Create;', 'end;',
+    'end.']);
+  Assert.AreEqual('function Size: Integer', At('Small.pas', 'Size').Signature);
+  Assert.AreEqual('class function Make: TSmall', At('Small.pas', 'Make').Signature);
+end;
+
+procedure TFeatureTests.InheritedMembersInDeeplyNestedCode;
+var
+  Code: TArray<string>;
+  I: Integer;
+begin
+  Code := ['unit Deep;', 'interface', 'implementation', 'uses System.Classes;', 'procedure Run;',
+    'var List: TStringList;', 'begin'];
+  for I := 1 to 60 do
+    Code := Code + ['if True then begin'];
+  Code := Code + ['List.Free;'];
+  for I := 1 to 60 do
+    Code := Code + ['end;'];
+  Put('Deep.pas', Code + ['end;', 'end.']);
+  Assert.AreEqual('TObject.Free', At('Deep.pas', 'List.Free', 5).Qualified);
+end;
+
+procedure TFeatureTests.RedeclaredPropertiesKeepTheirType;
+begin
+  Put('Props.pas', ['unit Props;', 'interface', 'type', '  TData = class', '    Value: Integer;', '  end;',
+    '  TBase = class', '  protected', '    FData: TData;', '    property Data: TData read FData;', '  end;',
+    '  TOpen = class(TBase)', '  public', '    property Data;', '  end;', 'implementation', 'procedure Run(A: TOpen);',
+    'begin', '  A.Data.Value := 1;', 'end;', 'end.']);
+  Assert.AreEqual('TData.Value', At('Props.pas', 'Data.Value', 5).Qualified);
+end;
+
+procedure TFeatureTests.RecordConstantFieldsAreReferences;
+begin
+  Put('Consts.pas', ['unit Consts;', 'interface', 'type', '  TPair = record', '    Left, Right: Integer;', '  end;',
+    'const', '  Pairs: array[0..1] of TPair = ((Left: 1; Right: 2), (Left: 3; Right: 4));', 'implementation', 'end.']);
+  Assert.AreEqual(2, Integer(Length(FFeatures.ReferencesOfSymbol(At('Consts.pas', 'Left, Right')))) - 1);
+end;
+
+procedure TFeatureTests.CompletionHidesWhatIsNotVisible;
+var
+  Line, Col: Integer;
+  Item: TCompletionItem;
+  Names: string;
+begin
+  Place('Main.pas', 'First.Describe', Line, Col, 6);
+  Names := ',';
+  for Item in FFeatures.Completions(File_('Main.pas'), Line, Col) do
+    Names := Names + Item.Name + ',';
+  Assert.Contains(Names, ',Describe,');
+  Assert.Contains(Names, ',Area,');
+  Assert.Contains(Names, ',Twice,');
+  // Private members of another unit and strict private ones stay hidden.
+  Assert.DoesNotContain(Names, ',FName,');
+  Assert.DoesNotContain(Names, ',FHidden,');
+end;
+
+procedure TFeatureTests.SignatureHelpCountsTheArguments;
+var
+  Line, Col: Integer;
+  Help: TSignatureHelp;
+begin
+  Place('Main.pas', 'Scale(2, 3)', Line, Col, 9);
+  Assert.IsTrue(FFeatures.SignatureHelp(File_('Main.pas'), Line, Col, Help));
+  Assert.AreEqual(2, Integer(Length(Help.Signatures)));
+  Assert.AreEqual(1, Help.ActiveParameter);
+  Assert.Contains(Help.Signatures[Help.ActiveSignature], 'AFactorY');
+end;
+
+procedure TFeatureTests.RenameChangesBothHeadings;
+var
+  Line, Col: Integer;
+begin
+  // The parameter: declaration, implementation heading and use in the body.
+  Place('Shapes.pas', 'APrecision, Area', Line, Col, 2);
+  Assert.AreEqual(3, Integer(Length(FFeatures.Rename(File_('Shapes.pas'), Line, Col, 'ADigits'))));
+  // The function: both headings and the call in the other unit.
+  Place('Main.pas', 'TotalArea(Items)', Line, Col);
+  Assert.AreEqual(3, Integer(Length(FFeatures.Rename(File_('Main.pas'), Line, Col, 'SumOfAreas'))));
+end;
+
+procedure TFeatureTests.RenameRefusesForeignNames;
+var
+  Line, Col: Integer;
+  Path: string;
+begin
+  Path := File_('Main.pas');
+  Place('Main.pas', 'Items.Free', Line, Col, 6);
+  Assert.WillRaise(
+    procedure
+    begin
+      FFeatures.Rename(Path, Line, Col, 'Release');
+    end, EArgumentException);
+  Place('Main.pas', 'TotalArea(Items)', Line, Col);
+  Assert.WillRaise(
+    procedure
+    begin
+      FFeatures.Rename(Path, Line, Col, 'begin');
+    end, EArgumentException);
+end;
+
+procedure TFeatureTests.HierarchyAndCallers;
+var
+  Shape: TSymbolInfo;
+  Callers: TArray<TReference>;
+begin
+  Shape := At('Shapes.pas', 'TShape = class');
+  Assert.AreEqual(1, Integer(Length(FFeatures.Subtypes(Shape))));
+  Assert.AreEqual('TObject', FFeatures.Supertypes(Shape)[0].Name);
+  Callers := FFeatures.Callers(At('Main.pas', 'TotalArea(Items)'));
+  Assert.AreEqual(1, Integer(Length(Callers)));
+  Assert.Contains(Callers[0].Container, 'Run');
+end;
+
+procedure TFeatureTests.AnUnsavedBufferCounts;
+var
+  Count: Integer;
+  Item: TReference;
+begin
+  FWorkspace.SetOverlay(File_('Main.pas'), Lines(['unit Main;', 'interface', 'uses Shapes;', 'var Ring: TCircle;',
+    'implementation', 'end.']));
+  Count := 0;
+  for Item in FFeatures.ReferencesOfSymbol(At('Shapes.pas', 'TCircle = class')) do
+    if SameText(Item.Location.FileName, File_('Main.pas')) then
+      Inc(Count);
+  Assert.AreEqual(1, Count);
+end;
+
+{ TLintTests }
+
+function TLintTests.Rules(const ALines: array of string): string;
+var
+  Workspace: TWorkspace;
+  Finding: TFinding;
+begin
+  Put('Sample.pas', ALines);
+  Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
+  try
+    Result := '';
+    for Finding in LintFile(Workspace, File_('Sample.pas')) do
+      Result := Result + Finding.Rule + ' ';
+    Result := Result.Trim;
+  finally
+    Workspace.Free;
+  end;
+end;
+
+procedure TLintTests.LeakWithoutFinally;
+begin
+  Assert.AreEqual('leak-without-finally', Rules(['unit Sample;', 'interface', 'implementation',
+    'uses System.Classes;', 'procedure Run;', 'begin', '  var List := TStringList.Create;', '  List.Add(''a'');',
+    '  List.Free;', 'end;', 'end.']));
+end;
+
+procedure TLintTests.ProtectedObjectIsAccepted;
+begin
+  Assert.AreEqual('', Rules(['unit Sample;', 'interface', 'implementation', 'uses System.Classes;',
+    'procedure Run;', 'begin', '  var List := TStringList.Create;', '  try', '    List.Add(''a'');', '  finally',
+    '    List.Free;', '  end;', 'end;', 'end.']));
+end;
+
+procedure TLintTests.PointerCast;
+begin
+  Assert.AreEqual('pointer-truncation', Rules(['unit Sample;', 'interface', 'implementation',
+    'procedure Run(P: Pointer);', 'begin', '  var N := Integer(P);', 'end;', 'end.']));
+end;
+
+procedure TLintTests.SwallowedException;
+begin
+  Assert.AreEqual('swallowed-exception', Rules(['unit Sample;', 'interface', 'implementation', 'procedure Run;',
+    'begin', '  try', '    Abort;', '  except', '  end;', 'end;', 'end.']));
+end;
+
+procedure TLintTests.WrongRtlName;
+begin
+  Assert.AreEqual('unknown-rtl-name', Rules(['unit Sample;', 'interface', 'implementation',
+    'uses System.Generics.Defaults;', 'procedure Run;', 'begin',
+    '  var C := TStringComparer.OrdinalIgnoreCase;', 'end;', 'end.']));
+end;
+
+procedure TLintTests.DestructorRules;
+begin
+  Assert.AreEqual('destructor-without-override destructor-without-inherited', Rules(['unit Sample;', 'interface',
+    'type', '  TThing = class', '    destructor Destroy;', '  end;', 'implementation', 'destructor TThing.Destroy;',
+    'begin', 'end;', 'end.']));
+end;
+
+procedure TLintTests.UsualIdiomsAreAccepted;
+begin
+  Assert.AreEqual('', Rules(['unit Sample;', 'interface', 'uses System.Classes;', 'type', '  TThing = class',
+    '    class destructor Destroy;', '  end;', 'implementation', 'class destructor TThing.Destroy;', 'begin', 'end;',
+    'procedure Run(Size: NativeInt);', 'var', '  A, B: TStringList;', 'begin', '  A := nil;', '  B := nil;',
+    '  try', '    A := TStringList.Create;', '    B := TStringList.Create;', '  finally', '    B.Free;',
+    '    A.Free;', '  end;', '  try', '    Abort;', '  except', '    // nothing to clean up', '  end;',
+    '  var Small := Integer(Size);', 'end;', 'end.']));
+end;
+
+{ TMemoryCommandTests }
+
+procedure TMemoryCommandTests.Setup;
+begin
+  inherited;
+  WriteShapes;
+  FSession := TSession.Create(FFolder, '');
+end;
+
+procedure TMemoryCommandTests.TearDown;
+begin
+  FSession.Free;
+  inherited;
+end;
+
+procedure TMemoryCommandTests.ContextShowsOnlyTheRelevantLines;
+var
+  Text: string;
+begin
+  Assert.IsTrue(FSession.Context('TCircle.Area', Text));
+  Assert.Contains(Text, 'Pi * Sqr(Radius)');
+  Assert.DoesNotContain(Text, 'TotalArea');
+  Assert.IsFalse(FSession.Context('TNothing', Text));
+end;
+
+procedure TMemoryCommandTests.IndexFollowsChangedAndDeletedFiles;
+var
+  Text: string;
+begin
+  Assert.IsTrue(FSession.Index(Text));
+  Assert.Contains(Text, '2 files, 2 read');
+  Assert.IsTrue(FSession.Index(Text));
+  Assert.Contains(Text, '2 files, 0 read');
+  Put('Main.pas', ['unit Main;', 'interface', 'procedure Fresh;', 'implementation', 'procedure Fresh;', 'begin',
+    'end;', 'end.']);
+  FSession.Workspace.Invalidate(File_('Main.pas'));
+  Assert.IsTrue(FSession.Find('Fresh', 10, Text));
+  TFile.Delete(File_('Main.pas'));
+  FSession.Workspace.Refresh;
+  Assert.IsFalse(FSession.Find('Fresh', 10, Text));
+end;
+
+procedure TMemoryCommandTests.DependenciesAndFind;
+var
+  Text: string;
+begin
+  Assert.IsTrue(FSession.Index(Text));
+  Assert.IsTrue(FSession.Dependencies('Shapes', Text));
+  Assert.Contains(Text, 'System.SysUtils');
+  Assert.Contains(Text, 'Main');
+  Assert.IsTrue(FSession.Find('otalAr', 10, Text));
+  Assert.Contains(Text, 'TotalArea');
+end;
+
+procedure TMemoryCommandTests.NotesBecomeStale;
+var
+  Text, Path: string;
+begin
+  FSession.Store.AddNote('decision', 'TCircle.Area', 'The radius is never negative');
+  Assert.IsTrue(FSession.Notes('', '', Text));
+  Assert.DoesNotContain(Text, 'stale');
+  Path := File_('Shapes.pas');
+  TFile.WriteAllText(Path, TFile.ReadAllText(Path).Replace('Pi * Sqr(Radius)', 'Pi * Radius * Radius'),
+    TEncoding.UTF8);
+  FSession.Workspace.Invalidate(Path);
+  Assert.IsTrue(FSession.Notes('', '', Text));
+  Assert.Contains(Text, 'stale');
+end;
+
+procedure TMemoryCommandTests.BuildLogsFillTheHistory;
+var
+  Added, Fixed: Integer;
+  Text: string;
+begin
+  FSession.Store.ImportLog('[dcc64 Error] Main.pas(3): E2003 Undeclared identifier: ''Foo''', Added, Fixed);
+  Assert.AreEqual(1, Added);
+  FSession.Store.ImportLog('Success', Added, Fixed);
+  Assert.AreEqual(1, Fixed);
+  Assert.IsTrue(FSession.Store.SolveError(1, 'Added the unit'));
+  Assert.IsTrue(FSession.History('E2003', Text));
+  Assert.Contains(Text, 'Added the unit');
+end;
+
+initialization
+  TDUnitX.RegisterTestFixture(TParserTests);
+  TDUnitX.RegisterTestFixture(TFeatureTests);
+  TDUnitX.RegisterTestFixture(TLintTests);
+  TDUnitX.RegisterTestFixture(TMemoryCommandTests);
+
+end.

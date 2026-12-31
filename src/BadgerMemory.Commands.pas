@@ -1,0 +1,580 @@
+{
+  SPDX-FileCopyrightText: 2026 Selahattin Erkoc
+  SPDX-License-Identifier: MIT
+}
+// The text answers of the command line and of the MCP tools. They show the relevant part of the sources instead of
+// whole files.
+unit BadgerMemory.Commands;
+
+interface
+
+uses
+  System.SysUtils, System.Classes, System.Generics.Collections, BadgerMemory.Workspace, BadgerMemory.Features,
+  BadgerMemory.Store;
+
+type
+  TSession = class
+  private
+    FRoot: string;
+    FDatabase: string;
+    FWorkspace: TWorkspace;
+    FFeatures: TFeatures;
+    FStore: TStore;
+    FMaxLines: Integer;
+    function GetStore: TStore;
+    function Relative(const AFile: string): string;
+    function Place(const ALocation: TLocation): string;
+    procedure AddSource(AOut: TStringBuilder; const ALocation: TLocation);
+    function Targets(const AName: string): TArray<TSymbolInfo>;
+    function LineOf(const AFile: string; ALine: Integer): string;
+  public
+    constructor Create(const ARoot, ADatabase: string; AFpc: Boolean = False);
+    destructor Destroy; override;
+
+    // Each command returns False if nothing has that name.
+    function Index(out AText: string): Boolean;
+    function Context(const AName: string; out AText: string): Boolean;
+    function Find(const AText_: string; ALimit: Integer; out AText: string): Boolean;
+    function References(const AName: string; out AText: string): Boolean;
+    function Callers(const AName: string; out AText: string): Boolean;
+    function Callees(const AName: string; out AText: string): Boolean;
+    function Impact(const AName: string; ADepth: Integer; out AText: string): Boolean;
+    function Hierarchy(const AName: string; out AText: string): Boolean;
+    function Dependencies(const AUnit: string; out AText: string): Boolean;
+    function Outline(const AFile: string; out AText: string): Boolean;
+    function Lint(const APath: string; out AText: string): Boolean;
+    // What stands at "file:line:column".
+    function At(const APosition: string; out AText: string): Boolean;
+    function Notes(const ATarget, AKind: string; out AText: string): Boolean;
+    function History(const AFilter: string; out AText: string): Boolean;
+
+    function FullPath(const AFile: string): string;
+    property Store: TStore read GetStore;
+    property Features: TFeatures read FFeatures;
+    property Workspace: TWorkspace read FWorkspace;
+    property MaxLines: Integer read FMaxLines write FMaxLines;
+  end;
+
+implementation
+
+uses
+  System.IOUtils, System.StrUtils, BadgerMemory.Lint, BadgerMemory.Files;
+
+const
+  MaxTargets = 5;
+
+constructor TSession.Create(const ARoot, ADatabase: string; AFpc: Boolean);
+begin
+  inherited Create;
+  FRoot := ExcludeTrailingPathDelimiter(TPath.GetFullPath(ARoot));
+  FDatabase := ADatabase;
+  FMaxLines := 200;
+  FWorkspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FRoot, AFpc));
+  FFeatures := TFeatures.Create(FWorkspace);
+end;
+
+destructor TSession.Destroy;
+begin
+  FStore.Free;
+  FFeatures.Free;
+  FWorkspace.Free;
+  inherited;
+end;
+
+function TSession.GetStore: TStore;
+begin
+  if FStore = nil then
+    FStore := TStore.Create(FWorkspace, FRoot, FDatabase);
+  Result := FStore;
+end;
+
+function TSession.Relative(const AFile: string): string;
+begin
+  if AFile.StartsWith(FRoot + '\', True) then
+    Result := AFile.Substring(Length(FRoot) + 1)
+  else
+    Result := AFile;
+end;
+
+function TSession.FullPath(const AFile: string): string;
+begin
+  if TPath.IsPathRooted(AFile) then
+    Result := TPath.GetFullPath(AFile)
+  else
+    Result := TPath.GetFullPath(TPath.Combine(FRoot, AFile));
+end;
+
+function TSession.Place(const ALocation: TLocation): string;
+begin
+  Result := Format('%s:%d', [Relative(ALocation.FileName), ALocation.Line]);
+end;
+
+function TSession.LineOf(const AFile: string; ALine: Integer): string;
+var
+  Lines: TStringList;
+begin
+  Result := '';
+  Lines := TStringList.Create;
+  try
+    Lines.Text := FWorkspace.TextOf(AFile);
+    if (ALine >= 1) and (ALine <= Lines.Count) then
+      Result := Lines[ALine - 1].Trim;
+  finally
+    Lines.Free;
+  end;
+end;
+
+procedure TSession.AddSource(AOut: TStringBuilder; const ALocation: TLocation);
+var
+  Lines: TStringList;
+  I, First, Last, Stop: Integer;
+begin
+  Lines := TStringList.Create;
+  try
+    Lines.Text := FWorkspace.TextOf(ALocation.FileName);
+    First := ALocation.Line;
+    Last := ALocation.EndLine;
+    if Last < First then
+      Last := First;
+    if Last > Lines.Count then
+      Last := Lines.Count;
+    Stop := Last;
+    if Stop - First + 1 > FMaxLines then
+      Stop := First + FMaxLines - 1;
+    for I := First to Stop do
+      if I >= 1 then
+        AOut.AppendLine(Format('%6d  %s', [I, Lines[I - 1]]));
+    if Stop < Last then
+      AOut.AppendLine(Format('        ... %d more lines', [Last - Stop]));
+  finally
+    Lines.Free;
+  end;
+end;
+
+function TSession.Targets(const AName: string): TArray<TSymbolInfo>;
+begin
+  Result := FFeatures.Lookup(AName);
+end;
+
+function TSession.Index(out AText: string): Boolean;
+var
+  State: TUpdate;
+  Failed: string;
+begin
+  State := Store.Update;
+  AText := Format('%d files, %d read, %d removed, %d failed'#10,
+    [State.Files, State.Changed, State.Removed, Length(State.Failed)]);
+  for Failed in State.Failed do
+    AText := AText + 'not indexed: ' + Failed + #10;
+  Result := True;
+end;
+
+function TSession.Context(const AName: string; out AText: string): Boolean;
+var
+  Output: TStringBuilder;
+  Found: TArray<TSymbolInfo>;
+  Info, Base: TSymbolInfo;
+  I: Integer;
+  Outline_: TOutlineItem;
+  Note: TNote;
+begin
+  Output := TStringBuilder.Create;
+  try
+    Found := Targets(AName);
+    Result := Found <> nil;
+    for I := 0 to High(Found) do
+    begin
+      Info := Found[I];
+      if I >= MaxTargets then
+      begin
+        Output.AppendLine(Format('also: %s  %s', [Info.Qualified, Place(Info.Declaration)]));
+        Continue;
+      end;
+      Output.AppendLine(Format('## %s %s', [Info.Kind, Info.Qualified]));
+      Output.AppendLine(Format('%s  (unit %s)', [Place(Info.Declaration), Info.UnitName]));
+      Output.AppendLine;
+      if Info.Kind = 'unit' then
+      begin
+        for Outline_ in FFeatures.Outline(Info.Declaration.FileName) do
+          if Outline_.Depth = 0 then
+            Output.AppendLine(Format('%6d  %-10s %s', [Outline_.Info.Declaration.Line, Outline_.Info.Kind,
+              Outline_.Info.Signature]));
+      end
+      else
+      begin
+        AddSource(Output, Info.Declaration);
+        if Info.IsType then
+        begin
+          for Base in FFeatures.Supertypes(Info) do
+            Output.AppendLine(Format('base: %s  %s', [Base.Qualified, Place(Base.Declaration)]));
+          var Listed := False;
+          for Outline_ in FFeatures.Outline(Info.Declaration.FileName) do
+            if Outline_.Info.IsRoutine and (Outline_.Info.Implementation_.FileName <> '') and
+              Outline_.Info.Qualified.StartsWith(Info.Qualified + '.', True) then
+            begin
+              if not Listed then
+                Output.AppendLine.AppendLine('Implementations:');
+              Listed := True;
+              Output.AppendLine(Format('%6d-%-6d %s', [Outline_.Info.Implementation_.Line,
+                Outline_.Info.Implementation_.EndLine, Outline_.Info.Qualified]));
+            end;
+        end
+        else if Info.Implementation_.FileName <> '' then
+        begin
+          Output.AppendLine;
+          Output.AppendLine('Implementation, ' + Place(Info.Implementation_) + ':');
+          AddSource(Output, Info.Implementation_);
+        end;
+      end;
+      Output.AppendLine;
+    end;
+    if Result and TFile.Exists(TPath.Combine(FRoot, '.badger\index.db')) then
+      for Note in Store.Notes(AName, '') do
+        Output.AppendLine(Format('%s #%d (%s): %s %s', [Note.Kind, Note.Id, Note.Created, Note.Text,
+          IfThen(Note.Stale <> '', '[stale: ' + Note.Stale + ']', '')]));
+    AText := Output.ToString;
+  finally
+    Output.Free;
+  end;
+end;
+
+function TSession.Find(const AText_: string; ALimit: Integer; out AText: string): Boolean;
+var
+  Output: TStringBuilder;
+  Item: TFound;
+begin
+  Store.Update;
+  Output := TStringBuilder.Create;
+  try
+    Result := False;
+    for Item in Store.Find(AText_, ALimit) do
+    begin
+      Result := True;
+      Output.AppendLine(Format('%-10s %s  %s:%d', [Item.Kind, Item.Qualified, Store.Relative(Item.FileName), Item.Line]));
+    end;
+    AText := Output.ToString;
+  finally
+    Output.Free;
+  end;
+end;
+
+function TSession.References(const AName: string; out AText: string): Boolean;
+var
+  Output: TStringBuilder;
+  Info: TSymbolInfo;
+  Item: TReference;
+  I: Integer;
+  Items: TArray<TReference>;
+begin
+  Output := TStringBuilder.Create;
+  try
+    Result := False;
+    I := 0;
+    for Info in Targets(AName) do
+    begin
+      if I >= MaxTargets then
+        Break;
+      Inc(I);
+      Result := True;
+      Items := FFeatures.ReferencesOfSymbol(Info);
+      Output.AppendLine(Format('## %s %s: %d places  (%s)', [Info.Kind, Info.Qualified, Length(Items),
+        Place(Info.Declaration)]));
+      for Item in Items do
+        Output.AppendLine(Format('%s:%d  %s%s', [Relative(Item.Location.FileName), Item.Location.Line,
+          LineOf(Item.Location.FileName, Item.Location.Line), IfThen(Item.IsDeclaration, '   (declaration)',
+          IfThen(Item.IsWrite, '   (write)', ''))]));
+    end;
+    AText := Output.ToString;
+  finally
+    Output.Free;
+  end;
+end;
+
+function TSession.Callers(const AName: string; out AText: string): Boolean;
+var
+  Output: TStringBuilder;
+  Info: TSymbolInfo;
+  Item: TReference;
+  I: Integer;
+begin
+  Output := TStringBuilder.Create;
+  try
+    Result := False;
+    I := 0;
+    for Info in Targets(AName) do
+    begin
+      if I >= MaxTargets then
+        Break;
+      Inc(I);
+      Result := True;
+      Output.AppendLine(Format('## callers of %s  (%s)', [Info.Qualified, Place(Info.Declaration)]));
+      for Item in FFeatures.Callers(Info) do
+        Output.AppendLine(Format('  %-40s %s:%d  %s', [Item.Container, Relative(Item.Location.FileName),
+          Item.Location.Line, LineOf(Item.Location.FileName, Item.Location.Line)]));
+    end;
+    AText := Output.ToString;
+  finally
+    Output.Free;
+  end;
+end;
+
+function TSession.Callees(const AName: string; out AText: string): Boolean;
+var
+  Output: TStringBuilder;
+  Info: TSymbolInfo;
+  Item: TReference;
+begin
+  Output := TStringBuilder.Create;
+  try
+    Result := False;
+    for Info in Targets(AName) do
+    begin
+      if not Info.IsRoutine then
+        Continue;
+      Result := True;
+      Output.AppendLine(Format('## %s calls  (%s)', [Info.Qualified, Place(Info.Declaration)]));
+      for Item in FFeatures.Callees(Info) do
+        Output.AppendLine(Format('  %-48s %s', [Item.Container, Place(Item.ContainerLocation)]));
+    end;
+    AText := Output.ToString;
+  finally
+    Output.Free;
+  end;
+end;
+
+// What is affected by a change: the routines that use the name, those that use these, and derived types.
+function TSession.Impact(const AName: string; ADepth: Integer; out AText: string): Boolean;
+const
+  MaxEntries = 200;
+var
+  Output: TStringBuilder;
+  Seen: TDictionary<string, Boolean>;
+  Files: TDictionary<string, Boolean>;
+  Count: Integer;
+
+  procedure Walk(const AInfo: TSymbolInfo; ALevel: Integer);
+  var
+    Item: TReference;
+    Next: TSymbolInfo;
+    Key: string;
+  begin
+    for Item in FFeatures.ReferencesOfSymbol(AInfo) do
+    begin
+      if Item.IsDeclaration or (Count >= MaxEntries) then
+        Continue;
+      Files.AddOrSetValue(LowerCase(Item.Location.FileName), True);
+      Key := LowerCase(Item.Container + '|' + Item.ContainerLocation.FileName);
+      if Seen.ContainsKey(Key) then
+        Continue;
+      Seen.Add(Key, True);
+      Inc(Count);
+      Output.AppendLine(Format('%s%s  %s:%d', [StringOfChar(' ', ALevel * 2), Item.Container,
+        Relative(Item.Location.FileName), Item.Location.Line]));
+      if (ALevel < ADepth) and (Item.ContainerLocation.Line > 1) and
+        FFeatures.SymbolAt(Item.ContainerLocation.FileName, Item.ContainerLocation.Line, Item.ContainerLocation.Col,
+        Next) and Next.IsRoutine then
+        Walk(Next, ALevel + 1);
+    end;
+  end;
+
+var
+  Info, Derived: TSymbolInfo;
+begin
+  Output := TStringBuilder.Create;
+  Seen := TDictionary<string, Boolean>.Create;
+  Files := TDictionary<string, Boolean>.Create;
+  try
+    Result := False;
+    for Info in Targets(AName) do
+    begin
+      Result := True;
+      Count := 0;
+      Seen.Clear;
+      Output.AppendLine(Format('## impact of %s %s  (%s)', [Info.Kind, Info.Qualified, Place(Info.Declaration)]));
+      if Info.IsType then
+        for Derived in FFeatures.Subtypes(Info) do
+          Output.AppendLine(Format('derived: %s  %s', [Derived.Qualified, Place(Derived.Declaration)]));
+      Walk(Info, 1);
+      Output.AppendLine(Format('%d routines or units affected in %d files%s', [Count, Files.Count,
+        IfThen(Count >= MaxEntries, ' (list cut off)', '')]));
+      Break;
+    end;
+    AText := Output.ToString;
+  finally
+    Files.Free;
+    Seen.Free;
+    Output.Free;
+  end;
+end;
+
+function TSession.Hierarchy(const AName: string; out AText: string): Boolean;
+var
+  Output: TStringBuilder;
+  Info, Item: TSymbolInfo;
+begin
+  Output := TStringBuilder.Create;
+  try
+    Result := False;
+    for Info in Targets(AName) do
+    begin
+      if not Info.IsType then
+        Continue;
+      Result := True;
+      Output.AppendLine(Format('## %s %s  (%s)', [Info.Kind, Info.Qualified, Place(Info.Declaration)]));
+      Output.AppendLine('ancestors:');
+      for Item in FFeatures.Supertypes(Info) do
+        Output.AppendLine(Format('  %-40s %s', [Item.Qualified, Place(Item.Declaration)]));
+      Output.AppendLine('descendants:');
+      for Item in FFeatures.Subtypes(Info) do
+        Output.AppendLine(Format('  %-40s %s', [Item.Qualified, Place(Item.Declaration)]));
+    end;
+    AText := Output.ToString;
+  finally
+    Output.Free;
+  end;
+end;
+
+function TSession.Dependencies(const AUnit: string; out AText: string): Boolean;
+var
+  Used, Users: TArray<string>;
+  Item: string;
+begin
+  Store.Update;
+  Result := Store.Dependencies(AUnit, Used, Users);
+  if not Result then
+    Exit;
+  AText := 'uses (* = part of the project):'#10;
+  for Item in Used do
+    AText := AText + '  ' + Item + #10;
+  AText := AText + 'used by:'#10;
+  for Item in Users do
+    AText := AText + '  ' + Item + #10;
+end;
+
+function TSession.Outline(const AFile: string; out AText: string): Boolean;
+var
+  Output: TStringBuilder;
+  Item: TOutlineItem;
+  Path: string;
+begin
+  Path := FullPath(AFile);
+  if not TFile.Exists(Path) then
+  begin
+    Path := FWorkspace.FileOfUnit(AFile);
+    if Path = '' then
+      Exit(False);
+  end;
+  Output := TStringBuilder.Create;
+  try
+    Output.AppendLine(Relative(Path));
+    for Item in FFeatures.Outline(Path) do
+    begin
+      // The heading of a routine or property names its kind itself.
+      var Text := Item.Info.Signature;
+      if not Item.Info.IsRoutine and (Item.Info.Kind <> 'property') then
+        Text := Item.Info.Kind + ' ' + Text;
+      Output.AppendLine(Format('%6d  %s%s', [Item.Info.Declaration.Line, StringOfChar(' ', Item.Depth * 2), Text]));
+    end;
+    AText := Output.ToString;
+    Result := True;
+  finally
+    Output.Free;
+  end;
+end;
+
+function TSession.Lint(const APath: string; out AText: string): Boolean;
+var
+  Output: TStringBuilder;
+  Files: TArray<string>;
+  Path, Target: string;
+  Finding: TFinding;
+  Count: array[TSeverity] of Integer;
+  Severity: TSeverity;
+begin
+  if APath = '' then
+    Files := FWorkspace.RootFiles
+  else
+  begin
+    Target := FullPath(APath);
+    if TDirectory.Exists(Target) then
+      Files := SourceFiles(Target, False)
+    else if TFile.Exists(Target) then
+      Files := [Target]
+    else
+      Exit(False);
+  end;
+  Output := TStringBuilder.Create;
+  try
+    for Severity := Low(TSeverity) to High(TSeverity) do
+      Count[Severity] := 0;
+    for Path in Files do
+    begin
+      for Finding in LintFile(FWorkspace, Path) do
+      begin
+        Inc(Count[Finding.Severity]);
+        Output.AppendLine(Format('%s(%d,%d): %s %s: %s', [Relative(Finding.FileName), Finding.Line, Finding.Col,
+          SeverityNames[Finding.Severity], Finding.Rule, Finding.Message]));
+      end;
+      FWorkspace.Collect;
+    end;
+    Output.AppendLine(Format('%d files: %d errors, %d warnings, %d hints', [Length(Files), Count[svError],
+      Count[svWarning], Count[svInfo]]));
+    AText := Output.ToString;
+    Result := True;
+  finally
+    Output.Free;
+  end;
+end;
+
+function TSession.At(const APosition: string; out AText: string): Boolean;
+var
+  Parts: TArray<string>;
+  Line, Col, Count: Integer;
+  Info: TSymbolInfo;
+begin
+  Parts := APosition.Split([':']);
+  Count := Length(Parts);
+  if (Count < 3) or not TryStrToInt(Parts[Count - 2], Line) or not TryStrToInt(Parts[Count - 1], Col) then
+    raise EArgumentException.Create('a position is written as file:line:column');
+  Result := FFeatures.SymbolAt(FullPath(string.Join(':', Parts, 0, Count - 2)), Line, Col, Info);
+  if not Result then
+    Exit;
+  AText := Format('%s %s'#10'%s'#10'declared: %s'#10, [Info.Kind, Info.Qualified, Info.Signature,
+    Place(Info.Declaration)]);
+  if Info.Implementation_.FileName <> '' then
+    AText := AText + 'implemented: ' + Place(Info.Implementation_) + #10;
+  if Info.Documentation <> '' then
+    AText := AText + Info.Documentation + #10;
+end;
+
+function TSession.Notes(const ATarget, AKind: string; out AText: string): Boolean;
+var
+  Item: TNote;
+begin
+  AText := '';
+  for Item in Store.Notes(ATarget, AKind) do
+    AText := AText + Format('#%d %s %s %s'#10'    %s'#10, [Item.Id, Item.Kind, Item.Created, Item.Target,
+      Item.Text]) + IfThen(Item.Stale <> '', '    stale: ' + Item.Stale + #10, '');
+  Result := AText <> '';
+end;
+
+function TSession.History(const AFilter: string; out AText: string): Boolean;
+var
+  Item: TErrorEntry;
+begin
+  AText := '';
+  for Item in Store.Errors(AFilter, 30) do
+  begin
+    AText := AText + Format('#%d %s %s(%d) %s'#10'    %s'#10, [Item.Id, Item.Code, Item.FileName, Item.Line,
+      Item.Created, Item.Message]);
+    if Item.Solution <> '' then
+      AText := AText + '    solution: ' + Item.Solution + #10
+    else if Item.Fixed <> '' then
+      AText := AText + '    fixed ' + Item.Fixed + ', no solution recorded'#10
+    else
+      AText := AText + '    open'#10;
+  end;
+  Result := AText <> '';
+end;
+
+end.

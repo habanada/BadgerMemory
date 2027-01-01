@@ -1,5 +1,15 @@
 # Installation
 
+## From a release
+
+Download `BadgerMemory-<version>-win64.zip` from the [releases](https://github.com/habanada/BadgerMemory/releases), extract it and run in that folder:
+
+```
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+It copies the program to `%LOCALAPPDATA%\Programs\BadgerMemory`, adds that folder to the search path of the user and installs the VS Code extension. `-Agents` also connects the coding agents (section 2), `-Uninstall` removes everything again, `-WhatIf` only shows the steps. Delphi is not needed for this way.
+
 ## Requirements
 
 | Need | Used for |

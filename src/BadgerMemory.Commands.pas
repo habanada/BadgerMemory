@@ -946,12 +946,25 @@ begin
         end;
       end;
     if TFile.Exists(TPath.Combine(FRoot, '.badger\index.db')) then
-      for var Path in Files do
-        for var Violation in CheckRules(Store, Path) do
+    begin
+      var Rules := TRuleCheck.Create(Store);
+      try
+        for var Violation in Rules.ProtectedChanges do
         begin
           Inc(Count);
           Output.AppendLine(Describe(Store, Violation));
         end;
+        // Only what the changes brought in.
+        for var Path in Files do
+          for var Violation in Rules.Check(Path, True) do
+          begin
+            Inc(Count);
+            Output.AppendLine(Describe(Store, Violation));
+          end;
+      finally
+        Rules.Free;
+      end;
+    end;
     Output.AppendLine(Format('%d changed files, %d units that use them, %d findings', [Length(Files), Users, Count]));
     AText := Output.ToString;
   finally
@@ -1228,16 +1241,38 @@ begin
   if (AFile <> '') and not TFile.Exists(Files[0]) then
     raise EArgumentException.Create('no such file: ' + AFile);
   var Output := TStringBuilder.Create;
+  var Rules := TRuleCheck.Create(Store);
   try
-    for var FileName in Files do
-      for var Violation in CheckRules(Store, FileName) do
+    var Count := 0;
+    var Found := 0;
+    if AFile = '' then
+      for var Violation in Rules.ProtectedChanges do
+      begin
+        Inc(Found);
         Output.Append(Describe(Store, Violation)).Append(#10);
+      end;
+    for var FileName in Files do
+    begin
+      if Rules.Ignored(FileName) then
+        Continue;
+      Inc(Count);
+      for var Violation in Rules.Check(FileName, False) do
+      begin
+        Inc(Found);
+        // The rest would only fill the context of an agent.
+        if Found <= FMaxLines then
+          Output.Append(Describe(Store, Violation)).Append(#10);
+      end;
+    end;
+    if Found > FMaxLines then
+      Output.AppendFormat('%d more; --max raises the limit', [Found - FMaxLines]).Append(#10);
     AText := Output.ToString;
+    if AText = '' then
+      AText := Format('%d files, no rule broken'#10, [Count]);
   finally
+    Rules.Free;
     Output.Free;
   end;
-  if AText = '' then
-    AText := Format('%d files, no rule broken'#10, [Length(Files)]);
   Result := True;
 end;
 

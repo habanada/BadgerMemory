@@ -27,7 +27,7 @@ type
 
   TNote = record
     Id: Int64;
-    Kind: string;       // "goal", "task", "note", "decision" or "rule"
+    Kind: string;       // "goal", "task", "handoff", "note", "decision" or "rule"
     Target: string;     // qualified symbol or file name, empty for the whole project
     Text, Created: string;
     Stale: string;      // why the note may no longer hold, empty if it does
@@ -35,6 +35,15 @@ type
     KeepGoing: Boolean; // a goal that asks the agent not to stop while it is open
     // What a rule looks for: a line must not match "Forbid", a file must match "Require".
     Forbid, Require, Files: string;
+    Area: string;       // where "Forbid" looks: "comments", "code", "strings" or empty for everything
+    Protect: string;    // masks of files that must not be written
+    AtDone: Boolean;    // a check to make before the work counts as finished
+  end;
+
+  // The parts of a rule beside its text; all of them are optional.
+  TRuleSpec = record
+    Forbid, Require, Files, Area, Protect: string;
+    AtDone: Boolean;
   end;
 
   TErrorEntry = record
@@ -67,7 +76,8 @@ type
 
     function AddNote(const AKind, ATarget, AText: string): Int64;
     // A rule that can be checked. AFiles holds file masks separated by ";", empty for Pascal sources.
-    function AddRule(const AText, AForbid, ARequire, AFiles: string): Int64;
+    function AddRule(const AText, AForbid, ARequire, AFiles: string): Int64; overload;
+    function AddRule(const AText: string; const ASpec: TRuleSpec): Int64; overload;
     function AddGoal(const AText: string; AKeepGoing: Boolean): Int64;
     // Marks a goal or task as finished.
     function Finish(AId: Int64): Boolean;
@@ -99,25 +109,12 @@ const
   // The index tables are rebuilt when this changes; notes and errors are kept.
   SchemaVersion = 3;
 
-// The memory of a project is private: a repository that does not ignore its folder gets an entry of its own.
-procedure HideFromGit(const ARoot: string);
+// The memory of a project is private: its folder ignores itself, so no file of the repository has to change.
+procedure HideFromGit(const AFolder: string);
 begin
-  var Info := ARoot + '\.git\info';
-  if not TDirectory.Exists(ARoot + '\.git') then
-    Exit;
-  var Ignore := ARoot + '\.gitignore';
-  if TFile.Exists(Ignore) and TFile.ReadAllText(Ignore).Contains('.badger') then
-    Exit;
-  var Exclude := Info + '\exclude';
-  var Text := '';
-  if TFile.Exists(Exclude) then
-    Text := TFile.ReadAllText(Exclude);
-  if Text.Contains('.badger') then
-    Exit;
-  ForceDirectories(Info);
-  if (Text <> '') and not Text.EndsWith(#10) then
-    Text := Text + #10;
-  TFile.WriteAllText(Exclude, Text + '.badger/'#10, TEncoding.ANSI);
+  var Ignore := TPath.Combine(AFolder, '.gitignore');
+  if not TFile.Exists(Ignore) then
+    TFile.WriteAllText(Ignore, '*'#10, TEncoding.ANSI);
 end;
 
 constructor TStore.Create(AWorkspace: TWorkspace; const ARoot, ADatabase: string);
@@ -132,7 +129,7 @@ begin
     Database := FRoot + '\.badger\index.db';
   ForceDirectories(ExtractFilePath(TPath.GetFullPath(Database)));
   if ADatabase = '' then
-    HideFromGit(FRoot);
+    HideFromGit(FRoot + '\.badger');
   FDb := TFDConnection.Create(nil);
   FDb.DriverName := 'SQLite';
   FDb.Params.Database := Database;
@@ -167,7 +164,8 @@ const
     'CREATE INDEX uses_file ON uses_(file)',
     'CREATE INDEX uses_unit ON uses_(unit)',
     'CREATE INDEX files_unit ON files(unit)');
-  Added: array[0..4] of string = ('done TEXT', 'keep INTEGER', 'forbid TEXT', 'require TEXT', 'files TEXT');
+  Added: array[0..7] of string = ('done TEXT', 'keep INTEGER', 'forbid TEXT', 'require TEXT', 'files TEXT',
+    'area TEXT', 'protect TEXT', 'atdone INTEGER');
   Knowledge: array[0..2] of string = (
     'CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT)',
     'CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, target TEXT COLLATE NOCASE,' +
@@ -487,8 +485,19 @@ end;
 
 function TStore.AddRule(const AText, AForbid, ARequire, AFiles: string): Int64;
 begin
+  var Spec := Default(TRuleSpec);
+  Spec.Forbid := AForbid;
+  Spec.Require := ARequire;
+  Spec.Files := AFiles;
+  Result := AddRule(AText, Spec);
+end;
+
+function TStore.AddRule(const AText: string; const ASpec: TRuleSpec): Int64;
+begin
+  if (ASpec.Area <> '') and not MatchText(ASpec.Area, ['comments', 'code', 'strings']) then
+    raise EArgumentException.CreateFmt('"%s" is none of comments, code and strings', [ASpec.Area]);
   // A pattern that cannot be read is refused now and not when a file is checked.
-  for var Pattern in [AForbid, ARequire] do
+  for var Pattern in [ASpec.Forbid, ASpec.Require] do
     if Pattern <> '' then
       try
         TRegEx.IsMatch('', Pattern);
@@ -497,7 +506,8 @@ begin
           raise EArgumentException.CreateFmt('"%s" is no regular expression: %s', [Pattern, E.Message]);
       end;
   Result := AddNote('rule', '', AText);
-  FDb.ExecSQL('UPDATE notes SET forbid = ?, require = ?, files = ? WHERE id = ?', [AForbid, ARequire, AFiles, Result]);
+  FDb.ExecSQL('UPDATE notes SET forbid = ?, require = ?, files = ?, area = ?, protect = ?, atdone = ? WHERE id = ?',
+    [ASpec.Forbid, ASpec.Require, ASpec.Files, LowerCase(ASpec.Area), ASpec.Protect, Ord(ASpec.AtDone), Result]);
 end;
 
 function TStore.AddGoal(const AText: string; AKeepGoing: Boolean): Int64;
@@ -538,7 +548,8 @@ var
   Hash, Current: string;
 begin
   Result := nil;
-  Data := Query('SELECT id, kind, target, text, hash, created, done, keep, forbid, require, files FROM notes' +
+  Data := Query('SELECT id, kind, target, text, hash, created, done, keep, forbid, require, files, area,' +
+    ' protect, atdone FROM notes' +
     ' WHERE (:t = '''' OR target = :t)' +
     ' AND (:k = '''' OR kind = :k) ORDER BY id', [ATarget, AKind]);
   try
@@ -555,6 +566,9 @@ begin
       Item.Forbid := Data.Fields[8].AsString;
       Item.Require := Data.Fields[9].AsString;
       Item.Files := Data.Fields[10].AsString;
+      Item.Area := Data.Fields[11].AsString;
+      Item.Protect := Data.Fields[12].AsString;
+      Item.AtDone := Data.Fields[13].AsString = '1';
       Item.Stale := '';
       if AStale and (Item.Target <> '') then
         if not TargetHash(Item.Target, Current) then

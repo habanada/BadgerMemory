@@ -83,8 +83,11 @@ const
     '  badger task <text>             a step that is still to be done'#10 +
     '  badger done <number>           finish a goal or task'#10 +
     '  badger status                  goals, open tasks, rules and decisions'#10 +
-    '  badger rule <text> [--forbid <regex>] [--require <regex>] [--files <masks>]'#10 +
-    '  badger check [file]            what breaks the rules that carry a pattern'#10 +
+    '  badger rule <text> [--forbid <regex>] [--in comments|code|strings] [--require <regex>] [--files <masks>]'#10 +
+    '  badger rule <text> --protect <masks>   files that must not be written'#10 +
+    '  badger rule <text> --at done           a check to make before the work counts as finished'#10 +
+    '  badger check [file]            what breaks the rules; files that git ignores are left out'#10 +
+    '  badger handoff <text>          where the work stands, for the next session'#10 +
     '  badger note|decision <text> [--target <name|file>]'#10 +
     '  badger notes [<name|file>]     recorded entries, outdated ones marked'#10 +
     '  badger forget <number>         remove an entry'#10 +
@@ -112,7 +115,7 @@ var
   Apply: Boolean;
   InImplementation: Boolean;
   KeepGoing: Boolean;
-  Forbid, Require, Masks: string;
+  Forbid, Require, Masks, Area, Protect, Moment: string;
   Ide: Integer;
   Values: TStringList;
 
@@ -160,6 +163,12 @@ begin
       Require := Following
     else if Value = '--files' then
       Masks := Following
+    else if Value = '--in' then
+      Area := Following
+    else if Value = '--protect' then
+      Protect := Following
+    else if Value = '--at' then
+      Moment := Following
     else if Value = '--implementation' then
       InImplementation := True
     else if Value = '--ide' then
@@ -303,12 +312,23 @@ begin
         Found := Session.Outline(Argument, Text)
       else if Command = 'at' then
         Found := Session.At(Argument, Text)
-      else if (Command = 'note') or (Command = 'decision') or (Command = 'task') then
+      else if MatchText(Command, ['note', 'decision', 'task', 'handoff']) then
         Text := Format('recorded as #%d'#10, [Session.Store.AddNote(Command, Target, Argument)])
       else if Command = 'goal' then
         Text := Format('recorded as #%d'#10, [Session.Store.AddGoal(Argument, KeepGoing)])
       else if Command = 'rule' then
-        Text := Format('recorded as #%d'#10, [Session.Store.AddRule(Argument, Forbid, Require, Masks)])
+      begin
+        if (Moment <> '') and not SameText(Moment, 'done') then
+          raise EArgumentException.Create('--at knows only "done"');
+        var Spec := Default(TRuleSpec);
+        Spec.Forbid := Forbid;
+        Spec.Require := Require;
+        Spec.Files := Masks;
+        Spec.Area := Area;
+        Spec.Protect := Protect;
+        Spec.AtDone := Moment <> '';
+        Text := Format('recorded as #%d'#10, [Session.Store.AddRule(Argument, Spec)]);
+      end
       else if Command = 'done' then
       begin
         Found := Session.Store.Finish(StrToInt64(Argument));

@@ -15,7 +15,7 @@ implementation
 
 uses
   System.StrUtils, System.SysUtils, System.Classes, System.JSON, System.IOUtils, BadgerMemory.Stdio, BadgerMemory.Commands,
-  BadgerMemory.Features, BadgerMemory.Tools;
+  BadgerMemory.Features, BadgerMemory.Tools, BadgerMemory.Store;
 
 type
   TToolInfo = record
@@ -92,9 +92,11 @@ const
      Parameters: 'project:string:1:The .dproj file'),
     (Name: 'note_add'; Description: 'Records a goal, a task, a note, an architecture decision or a project rule. A ' +
      'note about a symbol or file is marked stale when that source changes. A rule with a pattern is checked.';
-     Parameters: 'text:string:1:The note|kind:string:0:goal, task, note, decision or rule|target:string:0:Symbol or ' +
+     Parameters: 'text:string:1:The note|kind:string:0:goal, task, handoff, note, decision or rule|target:string:0:Symbol or ' +
      'file|forbid:string:0:Rule: a line must not match this regular expression|require:string:0:Rule: a file must ' +
-     'match this regular expression|files:string:0:Rule: file masks separated by ";"|keepgoing:integer:0:Goal: 1 ' +
+     'match this regular expression|files:string:0:Rule: file masks separated by ";"|area:string:0:Rule: forbid ' +
+     'looks in comments, code or strings only|protect:string:0:Rule: masks of files that must not be written|' +
+     'atdone:integer:0:Rule: 1 for a check before finishing|keepgoing:integer:0:Goal: 1 ' +
      'holds the agent while it is open'),
     (Name: 'done'; Description: 'Finishes a goal or a task.'; Parameters: 'id:integer:1:Number of the entry'),
     (Name: 'status'; Description: 'Goals, open tasks, rules and decisions of the project.'; Parameters: ''),
@@ -229,7 +231,16 @@ begin
     if Kind = 'goal' then
       Number := ASession.Store.AddGoal(Arg('text'), JsonInt(AArguments, 'keepgoing') = 1)
     else if Kind = 'rule' then
-      Number := ASession.Store.AddRule(Arg('text'), Arg('forbid'), Arg('require'), Arg('files'))
+    begin
+      var Spec := Default(TRuleSpec);
+      Spec.Forbid := Arg('forbid');
+      Spec.Require := Arg('require');
+      Spec.Files := Arg('files');
+      Spec.Area := Arg('area');
+      Spec.Protect := Arg('protect');
+      Spec.AtDone := JsonInt(AArguments, 'atdone') = 1;
+      Number := ASession.Store.AddRule(Arg('text'), Spec);
+    end
     else
       Number := ASession.Store.AddNote(Kind, Arg('target'), Arg('text'));
     Result := 'recorded as #' + IntToStr(Number);

@@ -239,23 +239,37 @@ everything that something refers to.
 
 ## Goals, tasks and rules
 
-What has to survive a long session is kept in `.badger/index.db` of the project; a repository that does not ignore the
-folder gets an entry in `.git/info/exclude`.
+What has to survive a long session is kept in `.badger/index.db` of the project. The folder ignores itself, so it
+stays out of git without a change to the repository.
 
 ```
 badger goal "Importer reads every file" --keep-going
 badger task "Cover broken input"
 badger rule "No with statements" --forbid "\bwith\b.+\bdo\b"
 badger rule "Licence header" --require "SPDX-License-Identifier" --files "src\*.pas"
-badger rule "Comments are written in English"
+badger rule "No comments in new code" --forbid "\S" --in comments
+badger rule "The reference sources are read only" --protect "reference\*;!reference\notes\*"
+badger rule "Run the tests" --at done
+badger handoff "Reader done and tested, writer open"
 badger status
 badger check
 badger done 2
 ```
 
-A rule with `--forbid` (a regular expression that no line may match) or `--require` (one that the file has to match)
-is checked; `--files` takes file masks separated by `;` and defaults to Pascal sources. `badger check` reports what
-breaks them and exits with 1, `badger changed` includes them for the changed files.
+| Option | Effect |
+|---|---|
+| `--forbid <regex>` | no line may match |
+| `--in comments\|code\|strings` | restricts `--forbid` to that part of a Pascal source |
+| `--require <regex>` | the file has to match |
+| `--files <masks>` | the files of the rule, `;` separated, `!` takes files out again; default: Pascal sources |
+| `--protect <masks>` | files that must not be written |
+| `--at done` | no check; asked for before the work counts as finished |
+
+A rule without a pattern or mask is a reminder only. Files that git ignores and protected files are not checked for
+content. `badger check` reports
+everything that breaks a rule, including changed files that are protected, and exits with 1. `badger changed` and the
+hooks report only what is new since the last commit, so an old violation is not handed to an unrelated change. A
+`handoff` says where the work stands; only the newest one is shown at the start of a session.
 
 ## Hooks of a coding agent
 
@@ -264,15 +278,16 @@ read:
 
 | Event | Answer |
 |---|---|
-| `SessionStart` | the commands, goals, open tasks, rules, decisions and open build errors; also after a compaction |
-| `UserPromptSubmit` | the open goals and the next tasks |
-| `PreToolUse` of an editing tool | the rules for the file, once per session |
-| `PostToolUse` of an editing tool | errors in the written Pascal file, found without a compiler, and broken rules |
+| `SessionStart` | the commands, instruction files of the project (paths), goals, open tasks, the last handoff, rules, decisions and open build errors; also after a compaction |
+| `UserPromptSubmit` | the open goals and the next tasks, when they changed |
+| `PreToolUse` of an editing tool | refusal of a protected file; otherwise the rules for the file, once per session |
+| `PostToolUse` of an editing tool | errors in the written Pascal file, found without a compiler, and newly broken rules |
 | `PostToolUse` of a command | earlier solutions of compiler errors in its output |
-| `Stop` | with a `--keep-going` goal and open tasks, the request to go on |
+| `Stop` | with a `--keep-going` goal and open tasks, the request to go on; after edits, the `--at done` checks |
 
 `Stop` never loops: a second attempt without a finished or a new task in between is let through. The hooks stay silent
-where there is nothing to report. A configuration entry for one event:
+where there is nothing to report, and long entries are shortened to keep the context small. Protection covers editing
+tools; a file written by a shell command shows up in `badger check` and `badger changed`. A configuration entry for one event:
 
 ```json
 { "hooks": { "SessionStart": [ { "hooks": [ { "type": "command", "command": "C:/tools/badger.exe hook" } ] } ] } }

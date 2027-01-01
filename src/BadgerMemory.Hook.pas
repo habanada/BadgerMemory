@@ -168,14 +168,27 @@ begin
   var Root := RootOf(TPath.Combine(AFolder, '_'));
   var Text := '';
   if PascalProject(AFolder) or (Root <> '') and PascalProject(Root) then
-    Text := 'Pascal project. Use badger before reading whole files: context <name>, find <text>, api <type>, ' +
-      'references <name>; after editing: badger changed; badger tests; badger build <dproj>; badger test <dproj>.'#10;
+    Text := 'Pascal project: before reading whole files use badger context|find|api|references <name>; after ' +
+      'editing badger changed|tests.'#10;
+  // Only the paths: the documents are read when they are needed.
+  var Guides := '';
+  if (Text <> '') or HasMemory(Root) then
+  begin
+    var Base := Root;
+    if Base = '' then
+      Base := AFolder;
+    Guides := string.Join(', ', GuidelineFiles(Base));
+  end;
+  if Guides <> '' then
+    Text := Text + 'Instructions of this project, read what applies before changing code: ' + Guides + #10;
   if HasMemory(Root) then
   begin
     Memory.Open(Root);
     try
       // The context was emptied: what was shown before has to be shown again.
-      Memory.Store.SetState('rules:' + AInput.GetValue<string>('session_id', ''), '');
+      var Session := AInput.GetValue<string>('session_id', '');
+      Memory.Store.SetState('rules:' + Session, '');
+      Memory.Store.SetState('reminded:' + Session, Reminder(Memory.Store));
       var Briefed := Briefing(Memory.Store, True);
       var Count := 0;
       for var Entry in Memory.Store.Errors('', 200) do
@@ -189,8 +202,7 @@ begin
       begin
         if MatchText(AInput.GetValue<string>('source', ''), ['compact', 'resume']) then
           Text := Text + 'The context was compacted or resumed. What follows still applies.'#10;
-        Text := Text + Briefed +
-          'Record new goals and tasks with "badger goal|task <text>", finish them with "badger done <number>".'#10;
+        Text := Text + Briefed + 'Keep it current: badger goal|task|handoff <text>, badger done <number>.'#10;
       end;
     finally
       Memory.Close;
@@ -200,7 +212,7 @@ begin
     Result := Context('SessionStart', Text);
 end;
 
-function PromptSubmit(const AFolder: string): string;
+function PromptSubmit(AInput: TJSONValue; const AFolder: string): string;
 var
   Memory: TOpened;
 begin
@@ -211,14 +223,33 @@ begin
   Memory.Open(Root);
   try
     var Text := Reminder(Memory.Store);
-    if Text <> '' then
+    var Key := 'reminded:' + AInput.GetValue<string>('session_id', '');
+    if (Text <> '') and (Memory.Store.State(Key) <> Text) then
+    begin
+      Memory.Store.SetState(Key, Text);
       Result := Context('UserPromptSubmit', Text);
+    end;
   finally
     Memory.Close;
   end;
 end;
 
-// The rules that apply to a file, before it is written for the first time in a session.
+function Deny(const AReason: string): string;
+begin
+  var Output := TJSONObject.Create;
+  try
+    var Specific := TJSONObject.Create;
+    Specific.AddPair('hookEventName', 'PreToolUse');
+    Specific.AddPair('permissionDecision', 'deny');
+    Specific.AddPair('permissionDecisionReason', AReason);
+    Output.AddPair('hookSpecificOutput', Specific);
+    Result := Output.ToJSON;
+  finally
+    Output.Free;
+  end;
+end;
+
+// Before a file is written: a protected one is refused, and the rules for it are named once in a session.
 function BeforeEdit(AInput: TJSONValue; const AFolder: string): string;
 var
   Memory: TOpened;
@@ -231,13 +262,19 @@ begin
   if not HasMemory(Root) then
     Exit;
   Memory.Open(Root);
+  var Check := TRuleCheck.Create(Memory.Store);
   try
+    for var FileName in Files do
+      for var Rule in Check.Protecting(FileName) do
+        Exit(Deny(Format('%s is protected by rule #%d of this project: %s', [Memory.Store.Relative(FileName), Rule.Id,
+          Rule.Text])));
     var Key := 'rules:' + AInput.GetValue<string>('session_id', '');
     var Shown := Memory.Store.State(Key);
     var Text := '';
-    for var Rule in Memory.Store.Notes('', 'rule', False) do
+    for var Rule in Check.Rules do
       for var FileName in Files do
-        if RuleApplies(Rule, Memory.Store.Relative(FileName)) and not Shown.Contains(Format(';%d;', [Rule.Id])) then
+        if (Rule.Protect = '') and not Rule.AtDone and RuleApplies(Rule, Memory.Store.Relative(FileName)) and
+          not Shown.Contains(Format(';%d;', [Rule.Id])) then
         begin
           Shown := Shown + Format(';%d;', [Rule.Id]);
           Text := Text + Format('rule #%d: %s'#10, [Rule.Id, Rule.Text]);
@@ -245,9 +282,10 @@ begin
     if Text <> '' then
     begin
       Memory.Store.SetState(Key, Shown);
-      Result := Context('PreToolUse', 'Rules of this project for the file that is being written:'#10 + Text);
+      Result := Context('PreToolUse', 'Rules of this project for this file:'#10 + Text);
     end;
   finally
+    Check.Free;
     Memory.Close;
   end;
 end;
@@ -281,12 +319,22 @@ begin
               Finding.Message, Finding.Rule]);
           end;
       if Memory.Store <> nil then
-        for var Violation in CheckRules(Memory.Store, Path) do
-          if Count < MaxLines then
-          begin
-            Inc(Count);
-            Broken := Broken + Describe(Memory.Store, Violation) + #10;
-          end;
+      begin
+        // The checks before finishing are due again.
+        Memory.Store.SetState('edited:' + AInput.GetValue<string>('session_id', ''), '1');
+        var Check := TRuleCheck.Create(Memory.Store);
+        try
+          // What the last commit broke already is not the business of this change.
+          for var Violation in Check.Check(Path, True) do
+            if Count < MaxLines then
+            begin
+              Inc(Count);
+              Broken := Broken + Describe(Memory.Store, Violation) + #10;
+            end;
+        finally
+          Check.Free;
+        end;
+      end;
     finally
       Memory.Close;
     end;
@@ -295,7 +343,7 @@ begin
   if Errors <> '' then
     Text := 'badger found errors in the written file (no compiler run):'#10 + Errors;
   if Broken <> '' then
-    Text := Text + 'Rules of the project are broken; correct this before going on:'#10 + Broken;
+    Text := Text + 'This change breaks rules of the project; correct it:'#10 + Broken;
   if Text <> '' then
     Result := Context('PostToolUse', Text);
 end;
@@ -334,6 +382,22 @@ begin
     Result := Context('PostToolUse', Text);
 end;
 
+// The checks to make before finishing, once after files were written; empty if there are none or nothing was.
+function FinishingChecks(AStore: TStore; const ASession: string): string;
+begin
+  Result := '';
+  if AStore.State('edited:' + ASession) <> '1' then
+    Exit;
+  for var Rule in AStore.Notes('', 'rule', False) do
+    if Rule.AtDone then
+      Result := Result + Format('rule #%d: %s'#10, [Rule.Id, Rule.Text]);
+  if Result <> '' then
+  begin
+    AStore.SetState('edited:' + ASession, '');
+    Result := 'Before finishing, make sure of the following and say what was not done:'#10 + Result;
+  end;
+end;
+
 // A goal that asks for it holds the agent while tasks are open. A second attempt to stop without a finished or a
 // new task in between is let through, so that a question to the user cannot turn into a loop.
 function Stopping(AInput: TJSONValue; const AFolder: string): string;
@@ -346,9 +410,11 @@ begin
     Exit;
   Memory.Open(Root);
   try
+    var Session := AInput.GetValue<string>('session_id', '');
     var Wanted := '';
     var Open := '';
     var Signature := '';
+    var Tasks := 0;
     for var Note in Memory.Store.Notes('', '', False) do
       if (Note.Done = '') and (Note.Kind = 'goal') and Note.KeepGoing then
       begin
@@ -357,27 +423,33 @@ begin
       end
       else if (Note.Done = '') and (Note.Kind = 'task') then
       begin
-        Open := Open + Format('open task #%d: %s'#10, [Note.Id, Note.Text]);
+        Inc(Tasks);
+        if Tasks <= 3 then
+          Open := Open + Format('open task #%d: %s'#10, [Note.Id, Note.Text]);
         Signature := Signature + Format('t%d;', [Note.Id]);
       end;
-    if Wanted = '' then
-      Exit;
-    var Key := 'stop:' + AInput.GetValue<string>('session_id', '');
-    var Parts := Memory.Store.State(Key).Split(['|']);
-    var Holds := 0;
-    var Last := '';
-    if Length(Parts) = 2 then
+    if Wanted <> '' then
     begin
-      Holds := StrToIntDef(Parts[0], 0);
-      Last := Parts[1];
+      var Key := 'stop:' + Session;
+      var Parts := Memory.Store.State(Key).Split(['|']);
+      var Holds := 0;
+      var Last := '';
+      if Length(Parts) = 2 then
+      begin
+        Holds := StrToIntDef(Parts[0], 0);
+        Last := Parts[1];
+      end;
+      if not (AInput.GetValue<Boolean>('stop_hook_active', False) and (Last = Signature)) and (Holds < MaxHolds) then
+      begin
+        Memory.Store.SetState(Key, Format('%d|%s', [Holds + 1, Signature]));
+        Exit(Hold('A goal of this project asks to keep working.'#10 + Wanted + Open +
+          'Go on; "badger done <number>" closes a task or the goal, "badger task <text>" adds one. If only a ' +
+          'decision of the user is missing, say which one and stop.'));
+      end;
     end;
-    if AInput.GetValue<Boolean>('stop_hook_active', False) and (Last = Signature) or (Holds >= MaxHolds) then
-      Exit;
-    Memory.Store.SetState(Key, Format('%d|%s', [Holds + 1, Signature]));
-    Result := Hold('A goal of this project asks to keep working.'#10 + Wanted + Open +
-      'Go on with the next open task and finish it with "badger done <number>". Record what is still missing with ' +
-      '"badger task <text>", and close the goal with "badger done <number>" once it is reached. If only a decision ' +
-      'of the user is missing, say which one and stop.');
+    var Checks := FinishingChecks(Memory.Store, Session);
+    if Checks <> '' then
+      Result := Hold(Checks);
   finally
     Memory.Close;
   end;
@@ -398,7 +470,7 @@ begin
       if Event = 'SessionStart' then
         Result := SessionStart(Input, Folder)
       else if Event = 'UserPromptSubmit' then
-        Result := PromptSubmit(Folder)
+        Result := PromptSubmit(Input, Folder)
       else if Event = 'Stop' then
         Result := Stopping(Input, Folder)
       else if (Event = 'PreToolUse') and Editing then

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Selahattin Erkoc
+﻿// SPDX-FileCopyrightText: 2026 Selahattin Erkoc
 // SPDX-License-Identifier: MIT
 unit KnowledgeTests;
 
@@ -18,6 +18,7 @@ type
     function Put(const AName, AText: string): string;
     function Event(const AName: string; const APairs: string = ''): string;
     function Edit(const AEvent, AFile: string): string;
+    procedure Git(const AArguments: string);
   public
     [Setup]
     procedure Setup;
@@ -41,27 +42,55 @@ type
     procedure PatchesAreRead;
     [Test]
     procedure KeepGoingHoldsWithoutLooping;
+    [Test]
+    procedure OnlyNewViolationsAreReported;
+    [Test]
+    procedure RulesLookIntoCommentsOrCode;
+    [Test]
+    procedure ProtectedFilesAreRefused;
+    [Test]
+    procedure FilesIgnoredByGitAreLeftOut;
+    [Test]
+    procedure FinishingChecksAreAskedOnceAfterEdits;
+    [Test]
+    procedure InstructionsOfTheProjectAreFound;
+    [Test]
+    procedure TheBriefingStaysSmall;
   end;
 
 implementation
 
 uses
-  System.SysUtils, System.IOUtils, BadgerMemory.Knowledge, BadgerMemory.Hook;
+  System.SysUtils, System.IOUtils, BadgerMemory.Knowledge, BadgerMemory.Hook, BadgerMemory.Tools;
 
 procedure TKnowledgeTests.Setup;
 begin
   FFolder := TPath.Combine(TPath.GetTempPath, 'badger-knowledge-' + TGUID.NewGuid.ToString);
-  TDirectory.CreateDirectory(TPath.Combine(FFolder, '.git'));
+  TDirectory.CreateDirectory(FFolder);
+  Git('init -q');
   FWorkspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
   FStore := TStore.Create(FWorkspace, FFolder, '');
+end;
+
+procedure TKnowledgeTests.Git(const AArguments: string);
+var
+  Lines: TArray<string>;
+begin
+  Assert.AreEqual(0, RunProgram('git -c user.name=test -c user.email=test@example.invalid ' + AArguments, FFolder,
+    30000, Lines), AArguments);
 end;
 
 procedure TKnowledgeTests.TearDown;
 begin
   FreeAndNil(FStore);
   FreeAndNil(FWorkspace);
+  // git writes its objects read-only.
   if TDirectory.Exists(FFolder) then
+  begin
+    for var FileName in TDirectory.GetFiles(FFolder, '*', TSearchOption.soAllDirectories) do
+      FileSetReadOnly(FileName, False);
     TDirectory.Delete(FFolder, True);
+  end;
 end;
 
 function TKnowledgeTests.Put(const AName, AText: string): string;
@@ -93,7 +122,7 @@ begin
   Assert.Contains(Text, 'Ship the parser');
   Assert.Contains(Text, 'Write the tests');
   Assert.DoesNotContain(Text, 'Write the lexer');
-  Assert.Contains(TFile.ReadAllText(TPath.Combine(FFolder, '.git\info\exclude')), '.badger/');
+  Assert.AreEqual('*', TFile.ReadAllText(TPath.Combine(FFolder, '.badger\.gitignore')).Trim);
 end;
 
 procedure TKnowledgeTests.RulesAreCheckedInTheirFiles;
@@ -179,6 +208,107 @@ begin
   FStore.Finish(Task);
   FStore.Finish(Goal);
   Assert.AreEqual('', Event('Stop', ',"stop_hook_active":false'));
+end;
+
+procedure TKnowledgeTests.OnlyNewViolationsAreReported;
+begin
+  FStore.AddRule('No tabs', #9, 'Header', '*.txt');
+  var FileName := Put('old.txt', 'a'#9'b'#10);
+  Git('add old.txt');
+  Git('commit -q -m one');
+  // The committed state broke both rules already.
+  Assert.AreEqual('', Edit('PostToolUse', FileName));
+  Put('old.txt', 'a'#9'b'#10'c'#9'd'#10);
+  var Text := Edit('PostToolUse', FileName);
+  Assert.Contains(Text, 'old.txt(2)');
+  Assert.DoesNotContain(Text, 'old.txt(1)');
+  Assert.DoesNotContain(Text, 'not met');
+  // The full check names everything.
+  Assert.AreEqual(3, Integer(Length(CheckRules(FStore, FileName))));
+end;
+
+procedure TKnowledgeTests.RulesLookIntoCommentsOrCode;
+begin
+  var Spec := Default(TRuleSpec);
+  Spec.Forbid := '\S';
+  Spec.Area := 'comments';
+  FStore.AddRule('No comments', Spec);
+  Spec.Forbid := '\bwith\b';
+  Spec.Area := 'code';
+  FStore.AddRule('No with', Spec);
+  var FileName := Put('Unit1.pas', 'unit Unit1;'#13#10'{$R *.res}'#13#10'const'#13#10 +
+    '  Url = ''http://x with y'';'#13#10'// with'#13#10'begin'#13#10'  with Item do'#13#10);
+  var Found := CheckRules(FStore, FileName);
+  Assert.AreEqual(2, Integer(Length(Found)));
+  Assert.AreEqual(5, Found[0].Line);
+  Assert.AreEqual(7, Found[1].Line);
+end;
+
+procedure TKnowledgeTests.ProtectedFilesAreRefused;
+begin
+  var Spec := Default(TRuleSpec);
+  Spec.Protect := 'ref\*;!ref\own\*;*HexEditor*';
+  FStore.AddRule('Reference code is read only', Spec);
+  Assert.Contains(Edit('PreToolUse', Put('ref\Original.cs', 'x')), '"deny"');
+  Assert.Contains(Edit('PreToolUse', Put('a\HexEditor.pas', 'x')), '"deny"');
+  Assert.AreEqual('', Edit('PreToolUse', Put('ref\own\Theme.pas', 'x')));
+  // A change made past the hook shows up in the check.
+  var Check := TRuleCheck.Create(FStore);
+  try
+    Assert.AreEqual(2, Integer(Length(Check.ProtectedChanges)), 'untracked protected files');
+  finally
+    Check.Free;
+  end;
+end;
+
+procedure TKnowledgeTests.FilesIgnoredByGitAreLeftOut;
+begin
+  FStore.AddRule('No tabs', #9, '', '*.txt');
+  Put('.gitignore', 'out/'#10'*.local.txt'#10);
+  Assert.AreEqual('', Edit('PostToolUse', Put('out\made.txt', 'a'#9'b')));
+  Assert.AreEqual('', Edit('PostToolUse', Put('my.local.txt', 'a'#9'b')));
+  Assert.Contains(Edit('PostToolUse', Put('kept.txt', 'a'#9'b')), 'No tabs');
+end;
+
+procedure TKnowledgeTests.FinishingChecksAreAskedOnceAfterEdits;
+begin
+  var Spec := Default(TRuleSpec);
+  Spec.AtDone := True;
+  FStore.AddRule('Run the tests', Spec);
+  Assert.AreEqual('', Event('Stop'));
+  Edit('PostToolUse', Put('a.txt', 'x'));
+  Assert.Contains(Event('Stop'), 'Run the tests');
+  Assert.AreEqual('', Event('Stop'));
+end;
+
+procedure TKnowledgeTests.InstructionsOfTheProjectAreFound;
+begin
+  Put('.agents\AGENTS.md', 'x');
+  Put('.agents\DOCUMENTATION_RULES.md', 'x');
+  Put('lib\AGENTS.md', 'x');
+  Put('README.md', 'x');
+  var Found := string.Join(',', GuidelineFiles(FFolder));
+  Assert.Contains(Found, '.agents\AGENTS.md');
+  Assert.Contains(Found, 'DOCUMENTATION_RULES.md');
+  Assert.Contains(Found, 'lib\AGENTS.md');
+  Assert.DoesNotContain(Found, 'README');
+  Assert.Contains(Event('SessionStart'), 'DOCUMENTATION_RULES.md');
+end;
+
+procedure TKnowledgeTests.TheBriefingStaysSmall;
+begin
+  for var I := 1 to 60 do
+    FStore.AddNote('rule', '', StringOfChar('x', 500));
+  FStore.AddNote('handoff', '', 'Old state');
+  FStore.AddNote('handoff', '', 'Reader done, writer open');
+  var Text := Briefing(FStore, False);
+  Assert.IsTrue(Length(Text) < 2500, IntToStr(Length(Text)));
+  Assert.Contains(Text, 'Reader done');
+  Assert.DoesNotContain(Text, 'Old state');
+  FStore.AddNote('task', '', 'Write it');
+  Assert.Contains(Event('UserPromptSubmit'), 'Write it');
+  // Unchanged: nothing is repeated.
+  Assert.AreEqual('', Event('UserPromptSubmit'));
 end;
 
 initialization

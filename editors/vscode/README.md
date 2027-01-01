@@ -15,7 +15,8 @@ the extension. Another installed Pascal grammar can take its place.
 
 ## Install
 
-Build `badger.dproj`, then in this folder:
+The [release archive](https://github.com/habanada/BadgerMemory/releases) installs the program and this extension with
+`install.ps1`. To build it from the sources instead, build `badger.dproj`, then in this folder:
 
 ```
 npm install

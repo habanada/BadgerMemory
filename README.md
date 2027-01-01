@@ -14,7 +14,15 @@ No compiler is needed to read a project.
 
 ## Install
 
-[INSTALL.md](INSTALL.md) describes the build, the connection to coding agents with `badger setup` and the removal.
+The [releases](https://github.com/habanada/BadgerMemory/releases) hold an archive with the program, the VS Code extension and
+`install.ps1`; Delphi is not needed for it. Some security programs report single files (false positives): [VIRUSTOTAL.md](VIRUSTOTAL.md).
+The archive is installed with:
+
+```
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+[INSTALL.md](INSTALL.md) describes this way, the build, the connection to coding agents with `badger setup` and the removal.
 
 ## Build
 
@@ -134,7 +142,7 @@ Tools: `context`, `find`, `references`, `callers`, `callees`, `impact`, `hierarc
 
 A unit that is only present as `.dcu`, such as FireDAC or DUnitX in the Community Edition, is read through
 `dcu32int.exe`, a build of DCU32INT (Alexei Hmelnov, zlib license) that handles the DCU format of the installed
-compiler. It is not part of this repository: build `parser\dcu32int.dproj` of
+compiler. The release archive contains it. It is not part of this repository: to make it, build `parser\dcu32int.dproj` of
 [NativeLens-KBDCU](https://github.com/habanada/NativeLens-KBDCU) in the configuration `Experimental` (Win32) and copy
 `bin\experimental\dcu32int.exe` to `bin\`. The VS Code package takes it from there. BadgerMemory looks for it beside `badger.exe`, in the environment
 variable `BADGER_DCU_TOOL` and in the option `dcuTool`. The interface is reconstructed from the decompiler output

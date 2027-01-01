@@ -22,6 +22,8 @@ type
     FStore: TStore;
     FMaxLines: Integer;
     function GetStore: TStore;
+    // The memory of the project if it has one: reading commands create none.
+    function ExistingStore: TStore;
     function Relative(const AFile: string): string;
     function Place(const ALocation: TLocation): string;
     procedure AddSource(AOut: TStringBuilder; const ALocation: TLocation);
@@ -114,6 +116,14 @@ begin
   if FStore = nil then
     FStore := TStore.Create(FWorkspace, FRoot, FDatabase);
   Result := FStore;
+end;
+
+function TSession.ExistingStore: TStore;
+begin
+  if (FStore <> nil) or (FDatabase <> '') or TFile.Exists(TPath.Combine(FRoot, '.badger\index.db')) then
+    Result := Store
+  else
+    Result := nil;
 end;
 
 function TSession.Relative(const AFile: string): string;
@@ -945,21 +955,21 @@ begin
             Problem.Rule]));
         end;
       end;
-    if TFile.Exists(TPath.Combine(FRoot, '.badger\index.db')) then
+    if (ExistingStore <> nil) or (GlobalRules <> nil) then
     begin
-      var Rules := TRuleCheck.Create(Store);
+      var Rules := TRuleCheck.Create(ExistingStore, FRoot);
       try
         for var Violation in Rules.ProtectedChanges do
         begin
           Inc(Count);
-          Output.AppendLine(Describe(Store, Violation));
+          Output.AppendLine(Describe(nil, Violation));
         end;
         // Only what the changes brought in.
         for var Path in Files do
           for var Violation in Rules.Check(Path, True) do
           begin
             Inc(Count);
-            Output.AppendLine(Describe(Store, Violation));
+            Output.AppendLine(Describe(nil, Violation));
           end;
       finally
         Rules.Free;
@@ -1224,7 +1234,7 @@ end;
 
 function TSession.Status(out AText: string): Boolean;
 begin
-  AText := Briefing(Store, True);
+  AText := Briefing(ExistingStore, True);
   if AText = '' then
     AText := 'nothing recorded'#10;
   Result := True;
@@ -1241,7 +1251,7 @@ begin
   if (AFile <> '') and not TFile.Exists(Files[0]) then
     raise EArgumentException.Create('no such file: ' + AFile);
   var Output := TStringBuilder.Create;
-  var Rules := TRuleCheck.Create(Store);
+  var Rules := TRuleCheck.Create(ExistingStore, FRoot);
   try
     var Count := 0;
     var Found := 0;
@@ -1249,7 +1259,7 @@ begin
       for var Violation in Rules.ProtectedChanges do
       begin
         Inc(Found);
-        Output.Append(Describe(Store, Violation)).Append(#10);
+        Output.Append(Describe(nil, Violation)).Append(#10);
       end;
     for var FileName in Files do
     begin
@@ -1261,7 +1271,7 @@ begin
         Inc(Found);
         // The rest would only fill the context of an agent.
         if Found <= FMaxLines then
-          Output.Append(Describe(Store, Violation)).Append(#10);
+          Output.Append(Describe(nil, Violation)).Append(#10);
       end;
     end;
     if Found > FMaxLines then

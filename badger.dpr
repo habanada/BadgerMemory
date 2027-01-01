@@ -10,6 +10,7 @@ uses
   System.StrUtils,
   System.Classes,
   Winapi.Windows,
+  Winapi.ShellAPI,
   FireDAC.ConsoleUI.Wait,
   BadgerMemory.Lexer in 'src\lang\BadgerMemory.Lexer.pas',
   BadgerMemory.Preprocessor in 'src\lang\BadgerMemory.Preprocessor.pas',
@@ -86,6 +87,9 @@ const
     '  badger rule <text> [--forbid <regex>] [--in comments|code|strings] [--require <regex>] [--files <masks>]'#10 +
     '  badger rule <text> --protect <masks>   files that must not be written'#10 +
     '  badger rule <text> --at done           a check to make before the work counts as finished'#10 +
+    '  badger rule <text> --command <regex>   shell commands that are refused'#10 +
+    '  badger rule ... --global       a rule for all projects; also: notes --global, forget <n> --global'#10 +
+    '  badger rule --off|--on <n>     switch a global rule off or on for this project'#10 +
     '  badger check [file]            what breaks the rules; files that git ignores are left out'#10 +
     '  badger handoff <text>          where the work stands, for the next session'#10 +
     '  badger note|decision <text> [--target <name|file>]'#10 +
@@ -115,30 +119,55 @@ var
   Apply: Boolean;
   InImplementation: Boolean;
   KeepGoing: Boolean;
-  Forbid, Require, Masks, Area, Protect, Moment: string;
+  Forbid, Require, Masks, Area, Protect, Moment, Refused, SwitchOff, SwitchOn: string;
+  Global: Boolean;
   Ide: Integer;
   Values: TStringList;
+
+// The arguments as the C runtime splits them: a quote inside one is written \". ParamStr does not know that form and
+// would join the rest of the line to a text with quotes.
+function CommandArguments: TArray<string>;
+var
+  Count: Integer;
+begin
+  var Parts := CommandLineToArgvW(GetCommandLine, Count);
+  if Parts = nil then
+    RaiseLastOSError;
+  try
+    SetLength(Result, Count);
+    var Part := Parts;
+    for var I := 0 to Count - 1 do
+    begin
+      Result[I] := Part^;
+      Inc(Part);
+    end;
+  finally
+    LocalFree(HLOCAL(Parts));
+  end;
+end;
 
 procedure ReadArguments;
 var
   I: Integer;
   Value: string;
+  Args: TArray<string>;
 
   function Following: string;
   begin
-    if I >= ParamCount then
+    if I >= High(Args) then
       raise EArgumentException.Create(Value + ' needs a value');
     Inc(I);
-    Result := ParamStr(I);
+    Result := Args[I];
   end;
 
 begin
+  Args := CommandArguments;
   Apply := False;
   Values := TStringList.Create;
   I := 1;
-  while I <= ParamCount do
+  while I <= High(Args) do
   begin
-    Value := ParamStr(I);
+    Value := Args[I];
     if Value = '--root' then
       Root := Following
     else if Value = '--db' then
@@ -169,6 +198,14 @@ begin
       Protect := Following
     else if Value = '--at' then
       Moment := Following
+    else if Value = '--command' then
+      Refused := Following
+    else if Value = '--off' then
+      SwitchOff := Following
+    else if Value = '--on' then
+      SwitchOn := Following
+    else if Value = '--global' then
+      Global := True
     else if Value = '--implementation' then
       InImplementation := True
     else if Value = '--ide' then
@@ -215,6 +252,50 @@ begin
     raise EArgumentException.Create(Usage);
 end;
 
+function RuleSpec: TRuleSpec;
+begin
+  if (Moment <> '') and not SameText(Moment, 'done') then
+    raise EArgumentException.Create('--at knows only "done"');
+  Result := Default(TRuleSpec);
+  Result.Forbid := Forbid;
+  Result.Require := Require;
+  Result.Files := Masks;
+  Result.Area := Area;
+  Result.Protect := Protect;
+  Result.Command := Refused;
+  Result.AtDone := Moment <> '';
+end;
+
+// The rules of the user, which hold in every project.
+function GlobalCommand(out AText: string): Boolean;
+begin
+  Result := True;
+  var Store := OpenGlobal(True);
+  try
+    if Command = 'forget' then
+    begin
+      Result := Store.RemoveNote(StrToInt64(Argument));
+      AText := 'done'#10;
+    end
+    else if Command = 'rule' then
+    begin
+      if Argument = '' then
+        raise EArgumentException.Create('a rule needs a text');
+      AText := Format('recorded as global #%d'#10, [Store.AddRule(Argument, RuleSpec)]);
+    end
+    else
+    begin
+      AText := '';
+      for var Rule in Store.Notes('', 'rule', False) do
+        AText := AText + Format('#%d %s'#10, [Rule.Id, Rule.Text]);
+      if AText = '' then
+        AText := 'no global rule'#10;
+    end;
+  finally
+    Store.Free;
+  end;
+end;
+
 procedure RunSession;
 var
   Session: TSession;
@@ -233,6 +314,13 @@ begin
       Need(Argument);
     if Command = 'index' then
       Found := Session.Index(Text)
+    else if Global and MatchText(Command, ['rule', 'notes', 'forget']) then
+      Found := GlobalCommand(Text)
+    else if (Command = 'rule') and (SwitchOff + SwitchOn <> '') then
+    begin
+      SwitchGlobal(Session.Store, StrToInt64(SwitchOff + SwitchOn), SwitchOff <> '');
+      Text := 'done'#10;
+    end
     else if Command = 'notes' then
       Found := Session.Notes(Argument, '', Text)
     else if Command = 'status' then
@@ -320,14 +408,7 @@ begin
       begin
         if (Moment <> '') and not SameText(Moment, 'done') then
           raise EArgumentException.Create('--at knows only "done"');
-        var Spec := Default(TRuleSpec);
-        Spec.Forbid := Forbid;
-        Spec.Require := Require;
-        Spec.Files := Masks;
-        Spec.Area := Area;
-        Spec.Protect := Protect;
-        Spec.AtDone := Moment <> '';
-        Text := Format('recorded as #%d'#10, [Session.Store.AddRule(Argument, Spec)]);
+        Text := Format('recorded as #%d'#10, [Session.Store.AddRule(Argument, RuleSpec)]);
       end
       else if Command = 'done' then
       begin

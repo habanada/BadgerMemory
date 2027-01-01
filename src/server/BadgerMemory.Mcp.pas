@@ -15,7 +15,7 @@ implementation
 
 uses
   System.StrUtils, System.SysUtils, System.Classes, System.JSON, System.IOUtils, BadgerMemory.Stdio, BadgerMemory.Commands,
-  BadgerMemory.Features, BadgerMemory.Tools, BadgerMemory.Store;
+  BadgerMemory.Features, BadgerMemory.Tools, BadgerMemory.Store, BadgerMemory.Knowledge;
 
 type
   TToolInfo = record
@@ -96,7 +96,8 @@ const
      'file|forbid:string:0:Rule: a line must not match this regular expression|require:string:0:Rule: a file must ' +
      'match this regular expression|files:string:0:Rule: file masks separated by ";"|area:string:0:Rule: forbid ' +
      'looks in comments, code or strings only|protect:string:0:Rule: masks of files that must not be written|' +
-     'atdone:integer:0:Rule: 1 for a check before finishing|keepgoing:integer:0:Goal: 1 ' +
+     'atdone:integer:0:Rule: 1 for a check before finishing|' +
+     'command:string:0:Rule: shell commands matching this are refused|global:integer:0:Rule: 1 for all projects|keepgoing:integer:0:Goal: 1 ' +
      'holds the agent while it is open'),
     (Name: 'done'; Description: 'Finishes a goal or a task.'; Parameters: 'id:integer:1:Number of the entry'),
     (Name: 'status'; Description: 'Goals, open tasks, rules and decisions of the project.'; Parameters: ''),
@@ -239,7 +240,18 @@ begin
       Spec.Area := Arg('area');
       Spec.Protect := Arg('protect');
       Spec.AtDone := JsonInt(AArguments, 'atdone') = 1;
-      Number := ASession.Store.AddRule(Arg('text'), Spec);
+      Spec.Command := Arg('command');
+      if JsonInt(AArguments, 'global') = 1 then
+      begin
+        var Store := OpenGlobal(True);
+        try
+          Number := Store.AddRule(Arg('text'), Spec);
+        finally
+          Store.Free;
+        end;
+      end
+      else
+        Number := ASession.Store.AddRule(Arg('text'), Spec);
     end
     else
       Number := ASession.Store.AddNote(Kind, Arg('target'), Arg('text'));

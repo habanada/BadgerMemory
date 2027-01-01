@@ -19,6 +19,8 @@ type
     function Event(const AName: string; const APairs: string = ''): string;
     function Edit(const AEvent, AFile: string): string;
     procedure Git(const AArguments: string);
+    function Shell(const ACommand: string): string;
+    procedure GlobalRule(const AText: string; const ASpec: TRuleSpec);
   public
     [Setup]
     procedure Setup;
@@ -56,18 +58,28 @@ type
     procedure InstructionsOfTheProjectAreFound;
     [Test]
     procedure TheBriefingStaysSmall;
+    [Test]
+    procedure GlobalRulesHoldInEveryRepository;
+    [Test]
+    procedure AProjectCanSwitchAGlobalRuleOff;
+    [Test]
+    procedure CommandsAreRefused;
+    [Test]
+    procedure ALicenceHeaderIsNoComment;
   end;
 
 implementation
 
 uses
-  System.SysUtils, System.IOUtils, BadgerMemory.Knowledge, BadgerMemory.Hook, BadgerMemory.Tools;
+  System.SysUtils, System.IOUtils, BadgerMemory.Knowledge, BadgerMemory.Hook, BadgerMemory.Tools, Winapi.Windows;
 
 procedure TKnowledgeTests.Setup;
 begin
   FFolder := TPath.Combine(TPath.GetTempPath, 'badger-knowledge-' + TGUID.NewGuid.ToString);
   TDirectory.CreateDirectory(FFolder);
   Git('init -q');
+  // The rules of whoever runs the tests stay out of them.
+  SetEnvironmentVariable('BADGER_HOME', PChar(FFolder + '.home'));
   FWorkspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(FFolder));
   FStore := TStore.Create(FWorkspace, FFolder, '');
 end;
@@ -90,6 +102,25 @@ begin
     for var FileName in TDirectory.GetFiles(FFolder, '*', TSearchOption.soAllDirectories) do
       FileSetReadOnly(FileName, False);
     TDirectory.Delete(FFolder, True);
+  end;
+  if TDirectory.Exists(FFolder + '.home') then
+    TDirectory.Delete(FFolder + '.home', True);
+  SetEnvironmentVariable('BADGER_HOME', nil);
+end;
+
+function TKnowledgeTests.Shell(const ACommand: string): string;
+begin
+  Result := HookAnswer(Format('{"hook_event_name":"PreToolUse","session_id":"s","cwd":"%s","tool_name":"Bash",' +
+    '"tool_input":{"command":"%s"}}', [FFolder.Replace('\', '/'), ACommand]));
+end;
+
+procedure TKnowledgeTests.GlobalRule(const AText: string; const ASpec: TRuleSpec);
+begin
+  var Store := OpenGlobal(True);
+  try
+    Store.AddRule(AText, ASpec);
+  finally
+    Store.Free;
   end;
 end;
 
@@ -309,6 +340,60 @@ begin
   Assert.Contains(Event('UserPromptSubmit'), 'Write it');
   // Unchanged: nothing is repeated.
   Assert.AreEqual('', Event('UserPromptSubmit'));
+end;
+
+procedure TKnowledgeTests.GlobalRulesHoldInEveryRepository;
+begin
+  var Spec := Default(TRuleSpec);
+  Spec.Forbid := #9;
+  Spec.Files := '*.txt';
+  GlobalRule('No tabs anywhere', Spec);
+  // A repository without a memory of its own gets none.
+  var Other := TPath.Combine(FFolder, 'other');
+  Put('other\.git\HEAD', 'ref: refs/heads/main');
+  var FileName := Put('other\a.txt', 'a'#9'b');
+  Assert.Contains(Edit('PostToolUse', FileName), 'global rule #1');
+  Assert.IsFalse(TDirectory.Exists(TPath.Combine(Other, '.badger')));
+  Assert.Contains(Briefing(FStore, False), 'global rule #1');
+end;
+
+procedure TKnowledgeTests.AProjectCanSwitchAGlobalRuleOff;
+begin
+  var Spec := Default(TRuleSpec);
+  Spec.Forbid := #9;
+  Spec.Files := '*.txt';
+  GlobalRule('No tabs anywhere', Spec);
+  var FileName := Put('a.txt', 'a'#9'b');
+  SwitchGlobal(FStore, 1, True);
+  Assert.AreEqual('', Edit('PostToolUse', FileName));
+  SwitchGlobal(FStore, 1, False);
+  Assert.Contains(Edit('PostToolUse', FileName), 'No tabs');
+end;
+
+procedure TKnowledgeTests.CommandsAreRefused;
+begin
+  var Spec := Default(TRuleSpec);
+  Spec.Command := '(^|[;&|]\s*)git push\b.*--force';
+  GlobalRule('Never force a push', Spec);
+  Spec.Command := 'format c:';
+  FStore.AddRule('Keep the disk', Spec);
+  Assert.Contains(Shell('git push origin main --force'), '"deny"');
+  Assert.Contains(Shell('cd x && git push --force'), 'global rule #1');
+  Assert.Contains(Shell('FORMAT C:'), 'Keep the disk');
+  Assert.AreEqual('', Shell('git push origin main'));
+end;
+
+procedure TKnowledgeTests.ALicenceHeaderIsNoComment;
+begin
+  var Spec := Default(TRuleSpec);
+  Spec.Forbid := '\S';
+  Spec.Area := 'comments';
+  FStore.AddRule('No comments', Spec);
+  var FileName := Put('Unit1.pas', '{'#13#10'  SPDX-License-Identifier: MIT'#13#10'}'#13#10'unit Unit1;'#13#10 +
+    '// SPDX-License-Identifier: late'#13#10);
+  var Found := CheckRules(FStore, FileName);
+  Assert.AreEqual(1, Integer(Length(Found)));
+  Assert.AreEqual(5, Found[0].Line);
 end;
 
 initialization

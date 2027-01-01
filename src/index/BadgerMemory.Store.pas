@@ -38,11 +38,13 @@ type
     Area: string;       // where "Forbid" looks: "comments", "code", "strings" or empty for everything
     Protect: string;    // masks of files that must not be written
     AtDone: Boolean;    // a check to make before the work counts as finished
+    Command: string;    // shell commands that are refused
+    Global: Boolean;    // a rule of the user, not of the project
   end;
 
   // The parts of a rule beside its text; all of them are optional.
   TRuleSpec = record
-    Forbid, Require, Files, Area, Protect: string;
+    Forbid, Require, Files, Area, Protect, Command: string;
     AtDone: Boolean;
   end;
 
@@ -164,8 +166,8 @@ const
     'CREATE INDEX uses_file ON uses_(file)',
     'CREATE INDEX uses_unit ON uses_(unit)',
     'CREATE INDEX files_unit ON files(unit)');
-  Added: array[0..7] of string = ('done TEXT', 'keep INTEGER', 'forbid TEXT', 'require TEXT', 'files TEXT',
-    'area TEXT', 'protect TEXT', 'atdone INTEGER');
+  Added: array[0..8] of string = ('done TEXT', 'keep INTEGER', 'forbid TEXT', 'require TEXT', 'files TEXT',
+    'area TEXT', 'protect TEXT', 'atdone INTEGER', 'command TEXT');
   Knowledge: array[0..2] of string = (
     'CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT)',
     'CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, target TEXT COLLATE NOCASE,' +
@@ -497,7 +499,7 @@ begin
   if (ASpec.Area <> '') and not MatchText(ASpec.Area, ['comments', 'code', 'strings']) then
     raise EArgumentException.CreateFmt('"%s" is none of comments, code and strings', [ASpec.Area]);
   // A pattern that cannot be read is refused now and not when a file is checked.
-  for var Pattern in [ASpec.Forbid, ASpec.Require] do
+  for var Pattern in [ASpec.Forbid, ASpec.Require, ASpec.Command] do
     if Pattern <> '' then
       try
         TRegEx.IsMatch('', Pattern);
@@ -506,8 +508,9 @@ begin
           raise EArgumentException.CreateFmt('"%s" is no regular expression: %s', [Pattern, E.Message]);
       end;
   Result := AddNote('rule', '', AText);
-  FDb.ExecSQL('UPDATE notes SET forbid = ?, require = ?, files = ?, area = ?, protect = ?, atdone = ? WHERE id = ?',
-    [ASpec.Forbid, ASpec.Require, ASpec.Files, LowerCase(ASpec.Area), ASpec.Protect, Ord(ASpec.AtDone), Result]);
+  FDb.ExecSQL('UPDATE notes SET forbid = ?, require = ?, files = ?, area = ?, protect = ?, atdone = ?, command = ? WHERE id = ?',
+    [ASpec.Forbid, ASpec.Require, ASpec.Files, LowerCase(ASpec.Area), ASpec.Protect, Ord(ASpec.AtDone), ASpec.Command,
+    Result]);
 end;
 
 function TStore.AddGoal(const AText: string; AKeepGoing: Boolean): Int64;
@@ -549,7 +552,7 @@ var
 begin
   Result := nil;
   Data := Query('SELECT id, kind, target, text, hash, created, done, keep, forbid, require, files, area,' +
-    ' protect, atdone FROM notes' +
+    ' protect, atdone, command FROM notes' +
     ' WHERE (:t = '''' OR target = :t)' +
     ' AND (:k = '''' OR kind = :k) ORDER BY id', [ATarget, AKind]);
   try
@@ -569,6 +572,8 @@ begin
       Item.Area := Data.Fields[11].AsString;
       Item.Protect := Data.Fields[12].AsString;
       Item.AtDone := Data.Fields[13].AsString = '1';
+      Item.Command := Data.Fields[14].AsString;
+      Item.Global := False;
       Item.Stale := '';
       if AStale and (Item.Target <> '') then
         if not TargetHash(Item.Target, Current) then

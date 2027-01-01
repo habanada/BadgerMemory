@@ -264,12 +264,27 @@ badger done 2
 | `--files <masks>` | the files of the rule, `;` separated, `!` takes files out again; default: Pascal sources |
 | `--protect <masks>` | files that must not be written |
 | `--at done` | no check; asked for before the work counts as finished |
+| `--command <regex>` | shell commands that match are refused before they run, case ignored |
 
 A rule without a pattern or mask is a reminder only. Files that git ignores and protected files are not checked for
 content. `badger check` reports
 everything that breaks a rule, including changed files that are protected, and exits with 1. `badger changed` and the
 hooks report only what is new since the last commit, so an old violation is not handed to an unrelated change. A
 `handoff` says where the work stands; only the newest one is shown at the start of a session.
+
+With `--global` a rule holds in every repository and every project with a memory. These rules are kept in
+`%APPDATA%\BadgerMemory` (environment variable `BADGER_HOME` names another folder). A project switches one off with
+`badger rule --off <n>` and on again with `--on`. A comment that carries a licence header at the top of a file does not
+count for `--in comments`.
+
+```
+badger rule "Every source file names its licence" --require "SPDX-License-Identifier" --global
+badger rule "No forced push" --command "git push\b.*(--force|-f)\b" --global
+badger notes --global
+badger forget 2 --global
+```
+
+A command rule sees the text of the command only; a script that the command runs is not looked into.
 
 ## Hooks of a coding agent
 
@@ -281,6 +296,7 @@ read:
 | `SessionStart` | the commands, instruction files of the project (paths), goals, open tasks, the last handoff, rules, decisions and open build errors; also after a compaction |
 | `UserPromptSubmit` | the open goals and the next tasks, when they changed |
 | `PreToolUse` of an editing tool | refusal of a protected file; otherwise the rules for the file, once per session |
+| `PreToolUse` of a shell tool | refusal of a command that a rule forbids |
 | `PostToolUse` of an editing tool | errors in the written Pascal file, found without a compiler, and newly broken rules |
 | `PostToolUse` of a command | earlier solutions of compiler errors in its output |
 | `Stop` | with a `--keep-going` goal and open tasks, the request to go on; after edits, the `--at done` checks |

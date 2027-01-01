@@ -18,19 +18,22 @@ type
     FileName: string;
     Line: Integer;      // 0 if something is missing in the file
     Rule: Int64;
+    Global: Boolean;
     Text: string;
   end;
 
   // The rules of a project, read once, with what git says about its files.
   TRuleCheck = class
   private
-    FStore: TStore;
+    FRoot: string;
     FRules: TArray<TNote>;
     FIgnored: TList<string>;    // relative paths; a folder ends with "\"
     FRead: Boolean;
     function Violations(const ARule: TNote; const AFile, AText: string): TArray<Integer>;
   public
-    constructor Create(AStore: TStore);
+    // AStore is the memory of the project, nil if it has none; ARoot is its folder then.
+    constructor Create(AStore: TStore; const ARoot: string = '');
+    function Relative(const AFile: string): string;
     destructor Destroy; override;
     // Whether git leaves a file alone. AFile is a full path.
     function Ignored(const AFile: string): Boolean;
@@ -43,7 +46,19 @@ type
     property Rules: TArray<TNote> read FRules;
   end;
 
-// Everything that is open or binding, goals first. AStale compares notes about symbols with the sources.
+// Where the rules of the user lie: BADGER_HOME, else a folder in the application data.
+function GlobalFolder: string;
+// The store of those rules; nil if there is none yet and ACreate is not set.
+function OpenGlobal(ACreate: Boolean): TStore;
+function GlobalRules: TArray<TNote>;
+// The rules that hold in a project: those of the user that it did not switch off, then its own.
+function AllRules(AStore: TStore): TArray<TNote>;
+// Switches a rule of the user off or on for one project.
+procedure SwitchGlobal(AStore: TStore; ARule: Int64; AOff: Boolean);
+function RuleName(const ARule: TNote): string;
+// The rule that refuses a shell command; False if none does.
+function Refusing(const ARules: TArray<TNote>; const ACommand: string; out ARule: TNote): Boolean;
+// Everything that is open or binding, goals first. AStore may be nil. AStale compares notes about symbols with the sources.
 function Briefing(AStore: TStore; AStale: Boolean): string;
 // The open goals and the next tasks only, empty if there is nothing open.
 function Reminder(AStore: TStore): string;
@@ -108,9 +123,88 @@ begin
     Result := Result + Format('%d further open tasks: badger status'#10, [Length(Items) - ALimit]);
 end;
 
+function GlobalFolder: string;
+begin
+  Result := GetEnvironmentVariable('BADGER_HOME');
+  if Result = '' then
+  begin
+    var Base := GetEnvironmentVariable('APPDATA');
+    if Base = '' then
+      Base := TPath.GetHomePath;
+    Result := TPath.Combine(Base, 'BadgerMemory');
+  end;
+end;
+
+function OpenGlobal(ACreate: Boolean): TStore;
+begin
+  var Folder := GlobalFolder;
+  var Database := TPath.Combine(Folder, 'global.db');
+  if ACreate or TFile.Exists(Database) then
+    Result := TStore.Create(nil, Folder, Database)
+  else
+    Result := nil;
+end;
+
+function GlobalRules: TArray<TNote>;
+begin
+  Result := nil;
+  var Store := OpenGlobal(False);
+  if Store = nil then
+    Exit;
+  try
+    Result := Store.Notes('', 'rule', False);
+    for var I := 0 to High(Result) do
+      Result[I].Global := True;
+  finally
+    Store.Free;
+  end;
+end;
+
+function AllRules(AStore: TStore): TArray<TNote>;
+begin
+  Result := nil;
+  var Off := '';
+  if AStore <> nil then
+    Off := AStore.State('globaloff');
+  for var Rule in GlobalRules do
+    if not Off.Contains(Format(';%d;', [Rule.Id])) then
+      Result := Result + [Rule];
+  if AStore <> nil then
+    Result := Result + AStore.Notes('', 'rule', False);
+end;
+
+procedure SwitchGlobal(AStore: TStore; ARule: Int64; AOff: Boolean);
+begin
+  var Mark := Format(';%d;', [ARule]);
+  var Off := AStore.State('globaloff').Replace(Mark, '');
+  if AOff then
+    Off := Off + Mark;
+  AStore.SetState('globaloff', Off);
+end;
+
+function RuleName(const ARule: TNote): string;
+begin
+  Result := Format('rule #%d', [ARule.Id]);
+  if ARule.Global then
+    Result := 'global ' + Result;
+end;
+
+function Refusing(const ARules: TArray<TNote>; const ACommand: string; out ARule: TNote): Boolean;
+begin
+  for var Rule in ARules do
+    if (Rule.Command <> '') and TRegEx.IsMatch(ACommand, Rule.Command, [roIgnoreCase, roMultiLine]) then
+    begin
+      ARule := Rule;
+      Exit(True);
+    end;
+  Result := False;
+end;
+
 function Marks(const ARule: TNote): string;
 begin
-  if ARule.Protect <> '' then
+  if ARule.Command <> '' then
+    Result := ' (commands are refused)'
+  else if ARule.Protect <> '' then
     Result := ' (must not be written: ' + ARule.Protect + ')'
   else if ARule.AtDone then
     Result := ' (before finishing)'
@@ -122,25 +216,32 @@ end;
 
 function Briefing(AStore: TStore; AStale: Boolean): string;
 begin
-  Result := Goals(AStore) + Tasks(AStore, MaxTasks);
-  // Only the newest handoff counts; older ones stay in "badger notes".
-  var Handoffs := AStore.Notes('', 'handoff', False);
-  if Handoffs <> nil then
-    Result := Result + Format('last handoff #%d (%s): %s'#10, [Handoffs[High(Handoffs)].Id,
-      Handoffs[High(Handoffs)].Created, Clip(Handoffs[High(Handoffs)].Text, MaxHandoff)]);
-  for var Note in AStore.Notes('', 'rule', False) do
-    Result := Result + Format('rule #%d: %s%s'#10, [Note.Id, Clip(Note.Text), Marks(Note)]);
-  // Decisions and notes: the newest ones.
-  var Items: TArray<TNote> := nil;
-  for var Note in AStore.Notes('', '', AStale) do
-    if (Note.Kind = 'decision') or (Note.Kind = 'note') then
-      Items := Items + [Note];
-  for var I := 0 to High(Items) do
-    if I >= Length(Items) - MaxNotes then
-      Result := Result + Format('%s #%d %s: %s%s'#10, [Items[I].Kind, Items[I].Id, Items[I].Target, Clip(Items[I].Text),
-        IfThen(Items[I].Stale <> '', ' (stale: ' + Items[I].Stale + ')')]);
-  if Length(Items) > MaxNotes then
-    Result := Result + Format('%d older notes and decisions: badger notes'#10, [Length(Items) - MaxNotes]);
+  Result := '';
+  if AStore <> nil then
+  begin
+    Result := Goals(AStore) + Tasks(AStore, MaxTasks);
+    // Only the newest handoff counts; older ones stay in "badger notes".
+    var Handoffs := AStore.Notes('', 'handoff', False);
+    if Handoffs <> nil then
+      Result := Result + Format('last handoff #%d (%s): %s'#10, [Handoffs[High(Handoffs)].Id,
+        Handoffs[High(Handoffs)].Created, Clip(Handoffs[High(Handoffs)].Text, MaxHandoff)]);
+  end;
+  for var Rule in AllRules(AStore) do
+    Result := Result + Format('%s: %s%s'#10, [RuleName(Rule), Clip(Rule.Text), Marks(Rule)]);
+  if AStore <> nil then
+  begin
+    // Decisions and notes: the newest ones.
+    var Items: TArray<TNote> := nil;
+    for var Note in AStore.Notes('', '', AStale) do
+      if (Note.Kind = 'decision') or (Note.Kind = 'note') then
+        Items := Items + [Note];
+    for var I := 0 to High(Items) do
+      if I >= Length(Items) - MaxNotes then
+        Result := Result + Format('%s #%d %s: %s%s'#10, [Items[I].Kind, Items[I].Id, Items[I].Target,
+          Clip(Items[I].Text), IfThen(Items[I].Stale <> '', ' (stale: ' + Items[I].Stale + ')')]);
+    if Length(Items) > MaxNotes then
+      Result := Result + Format('%d older notes and decisions: badger notes'#10, [Length(Items) - MaxNotes]);
+  end;
   if Length(Result) > MaxBriefing then
     Result := Result.Substring(0, Result.LastIndexOf(#10, MaxBriefing) + 1) + 'more: badger status'#10;
 end;
@@ -240,9 +341,13 @@ begin
   var Lexer := TLexer.Create(AText);
   try
     var Token := Lexer.Next;
+    var Head := True;
     while Token.Kind <> tkEof do
     begin
-      var Wanted := Comments and (Token.Kind = tkComment) or Strings and (Token.Kind = tkString);
+      // The licence header at the top of a file is not what a rule about comments means.
+      Head := Head and (Token.Kind = tkComment);
+      var Licence := Head and (ContainsText(Token.Text, 'SPDX-') or ContainsText(Token.Text, 'copyright'));
+      var Wanted := Comments and (Token.Kind = tkComment) and not Licence or Strings and (Token.Kind = tkString);
       if Wanted or Code and (Token.Kind in [tkComment, tkString]) then
         for var I := 0 to Length(Token.Text) - 1 do
           if (Token.Offset + I <= Length(Result)) and (Token.Text.Chars[I] <> #13) and (Token.Text.Chars[I] <> #10) then
@@ -297,12 +402,23 @@ begin
       Result[I] := '?';
 end;
 
-constructor TRuleCheck.Create(AStore: TStore);
+constructor TRuleCheck.Create(AStore: TStore; const ARoot: string);
 begin
   inherited Create;
-  FStore := AStore;
-  FRules := AStore.Notes('', 'rule', False);
+  if AStore <> nil then
+    FRoot := AStore.Root
+  else
+    FRoot := ExcludeTrailingPathDelimiter(TPath.GetFullPath(ARoot));
+  FRules := AllRules(AStore);
   FIgnored := TList<string>.Create;
+end;
+
+function TRuleCheck.Relative(const AFile: string): string;
+begin
+  if AFile.StartsWith(FRoot + '\', True) then
+    Result := AFile.Substring(Length(FRoot) + 1)
+  else
+    Result := AFile;
 end;
 
 destructor TRuleCheck.Destroy;
@@ -319,12 +435,12 @@ begin
   begin
     FRead := True;
     if RunProgram('git -c core.quotepath=false ls-files --others --ignored --exclude-standard --directory',
-      FStore.Root, 60000, Lines) = 0 then
+      FRoot, 60000, Lines) = 0 then
       for var Line in Lines do
         if Line <> '' then
           FIgnored.Add(LowerCase(Line.DeQuotedString('"').Replace('/', '\')));
   end;
-  var Name := LowerCase(FStore.Relative(AFile));
+  var Name := LowerCase(Relative(AFile));
   for var Item in FIgnored do
     if (Name = Item) or Item.EndsWith('\') and Name.StartsWith(Item) then
       Exit(True);
@@ -361,7 +477,7 @@ var
   Text, Before: string;
 begin
   Result := nil;
-  var Name := FStore.Relative(AFile);
+  var Name := Relative(AFile);
   var Wanted: TArray<TNote> := nil;
   for var Rule in FRules do
     if ((Rule.Forbid <> '') or (Rule.Require <> '')) and RuleApplies(Rule, Name) then
@@ -409,6 +525,7 @@ begin
         Violation.FileName := Name;
         Violation.Line := Line;
         Violation.Rule := Rule.Id;
+        Violation.Global := Rule.Global;
         Violation.Text := Rule.Text;
         Result := Result + [Violation];
       end;
@@ -423,7 +540,7 @@ end;
 function TRuleCheck.Protecting(const AFile: string): TArray<TNote>;
 begin
   Result := nil;
-  var Name := FStore.Relative(AFile);
+  var Name := Relative(AFile);
   for var Rule in FRules do
     if (Rule.Protect <> '') and InMasks(Rule.Protect, Name) then
       Result := Result + [Rule];
@@ -440,21 +557,22 @@ begin
   if not Any then
     Exit;
   // A repository without a commit has untracked files only.
-  if RunProgram('git -c core.quotepath=false diff --name-only --relative HEAD', FStore.Root, 60000, Lines) <> 0 then
+  if RunProgram('git -c core.quotepath=false diff --name-only --relative HEAD', FRoot, 60000, Lines) <> 0 then
     Lines := nil;
-  if RunProgram('git -c core.quotepath=false ls-files --others --exclude-standard', FStore.Root, 60000,
+  if RunProgram('git -c core.quotepath=false ls-files --others --exclude-standard', FRoot, 60000,
     Untracked) = 0 then
     Lines := Lines + Untracked;
   for var Line in Lines do
     if Line <> '' then
     begin
-      var FileName := TPath.Combine(FStore.Root, Line.DeQuotedString('"').Replace('/', '\'));
+      var FileName := TPath.Combine(FRoot, Line.DeQuotedString('"').Replace('/', '\'));
       for var Rule in Protecting(FileName) do
       begin
         var Violation: TViolation;
-        Violation.FileName := FStore.Relative(FileName);
+        Violation.FileName := Relative(FileName);
         Violation.Line := -1;
         Violation.Rule := Rule.Id;
+        Violation.Global := Rule.Global;
         Violation.Text := Rule.Text;
         Result := Result + [Violation];
       end;
@@ -473,13 +591,15 @@ end;
 
 function Describe(AStore: TStore; const AViolation: TViolation): string;
 begin
+  var Name := Format('rule #%d', [AViolation.Rule]);
+  if AViolation.Global then
+    Name := 'global ' + Name;
   if AViolation.Line < 0 then
-    Result := Format('%s: changed although rule #%d protects it: %s', [AViolation.FileName, AViolation.Rule,
-      AViolation.Text])
+    Result := Format('%s: changed although %s protects it: %s', [AViolation.FileName, Name, AViolation.Text])
   else if AViolation.Line = 0 then
-    Result := Format('%s: rule #%d is not met: %s', [AViolation.FileName, AViolation.Rule, AViolation.Text])
+    Result := Format('%s: %s is not met: %s', [AViolation.FileName, Name, AViolation.Text])
   else
-    Result := Format('%s(%d): rule #%d: %s', [AViolation.FileName, AViolation.Line, AViolation.Rule, AViolation.Text]);
+    Result := Format('%s(%d): %s: %s', [AViolation.FileName, AViolation.Line, Name, AViolation.Text]);
 end;
 
 end.

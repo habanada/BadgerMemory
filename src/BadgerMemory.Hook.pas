@@ -99,7 +99,7 @@ function RootOf(const APath: string): string;
 begin
   Result := ExtractFileDir(APath);
   while (Result <> '') and not TFile.Exists(TPath.Combine(Result, '.badger\index.db')) and
-    not TDirectory.Exists(TPath.Combine(Result, '.git')) do
+    not TDirectory.Exists(TPath.Combine(Result, '.git')) and not TFile.Exists(TPath.Combine(Result, '.git')) do
   begin
     var Parent := ExtractFileDir(Result);
     if SameText(Parent, Result) then
@@ -111,6 +111,12 @@ end;
 function HasMemory(const ARoot: string): Boolean;
 begin
   Result := (ARoot <> '') and TFile.Exists(TPath.Combine(ARoot, '.badger\index.db'));
+end;
+
+// Rules are looked at in a project with a memory, and everywhere in a repository if the user has rules.
+function Governed(const ARoot: string): Boolean;
+begin
+  Result := HasMemory(ARoot) or (ARoot <> '') and (GlobalRules <> nil);
 end;
 
 // The files a tool call writes: one for the editing tools, several for a patch.
@@ -142,20 +148,34 @@ type
   TOpened = record
     Workspace: TWorkspace;
     Store: TStore;
+    Global: TStore;
     procedure Open(const ARoot: string);
+    // Where the hooks keep their values: the project, without one the store of the user.
+    function Values: TStore;
     procedure Close;
   end;
 
 procedure TOpened.Open(const ARoot: string);
 begin
   Store := nil;
+  Global := nil;
   Workspace := TWorkspace.Create(TWorkspaceSettings.ForFolder(ARoot));
   if HasMemory(ARoot) then
     Store := TStore.Create(Workspace, ARoot, '');
 end;
 
+function TOpened.Values: TStore;
+begin
+  if Store <> nil then
+    Exit(Store);
+  if Global = nil then
+    Global := OpenGlobal(True);
+  Result := Global;
+end;
+
 procedure TOpened.Close;
 begin
+  FreeAndNil(Global);
   FreeAndNil(Store);
   FreeAndNil(Workspace);
 end;
@@ -181,23 +201,30 @@ begin
   end;
   if Guides <> '' then
     Text := Text + 'Instructions of this project, read what applies before changing code: ' + Guides + #10;
-  if HasMemory(Root) then
+  if HasMemory(Root) or (GlobalRules <> nil) then
   begin
-    Memory.Open(Root);
+    var Base := Root;
+    if Base = '' then
+      Base := AFolder;
+    Memory.Open(Base);
     try
       // The context was emptied: what was shown before has to be shown again.
       var Session := AInput.GetValue<string>('session_id', '');
-      Memory.Store.SetState('rules:' + Session, '');
-      Memory.Store.SetState('reminded:' + Session, Reminder(Memory.Store));
+      Memory.Values.SetState('rules:' + Session, '');
+      if Memory.Store <> nil then
+        Memory.Store.SetState('reminded:' + Session, Reminder(Memory.Store));
       var Briefed := Briefing(Memory.Store, True);
-      var Count := 0;
-      for var Entry in Memory.Store.Errors('', 200) do
-        if (Entry.Fixed = '') and (Count < 5) then
-        begin
-          Inc(Count);
-          Briefed := Briefed + Format('open build error #%d %s %s(%d): %s'#10, [Entry.Id, Entry.Code, Entry.FileName,
-            Entry.Line, Entry.Message]);
-        end;
+      if Memory.Store <> nil then
+      begin
+        var Count := 0;
+        for var Entry in Memory.Store.Errors('', 200) do
+          if (Entry.Fixed = '') and (Count < 5) then
+          begin
+            Inc(Count);
+            Briefed := Briefed + Format('open build error #%d %s %s(%d): %s'#10, [Entry.Id, Entry.Code, Entry.FileName,
+              Entry.Line, Entry.Message]);
+          end;
+      end;
       if Briefed <> '' then
       begin
         if MatchText(AInput.GetValue<string>('source', ''), ['compact', 'resume']) then
@@ -259,35 +286,68 @@ begin
   if Files = nil then
     Exit;
   var Root := RootOf(Files[0]);
-  if not HasMemory(Root) then
+  if not Governed(Root) then
     Exit;
   Memory.Open(Root);
-  var Check := TRuleCheck.Create(Memory.Store);
+  var Check := TRuleCheck.Create(Memory.Store, Root);
   try
     for var FileName in Files do
       for var Rule in Check.Protecting(FileName) do
-        Exit(Deny(Format('%s is protected by rule #%d of this project: %s', [Memory.Store.Relative(FileName), Rule.Id,
-          Rule.Text])));
+        Exit(Deny(Format('%s is protected by %s: %s', [Check.Relative(FileName), RuleName(Rule), Rule.Text])));
     var Key := 'rules:' + AInput.GetValue<string>('session_id', '');
-    var Shown := Memory.Store.State(Key);
+    var Shown := Memory.Values.State(Key);
     var Text := '';
     for var Rule in Check.Rules do
       for var FileName in Files do
-        if (Rule.Protect = '') and not Rule.AtDone and RuleApplies(Rule, Memory.Store.Relative(FileName)) and
-          not Shown.Contains(Format(';%d;', [Rule.Id])) then
+        if (Rule.Protect = '') and (Rule.Command = '') and not Rule.AtDone and
+          RuleApplies(Rule, Check.Relative(FileName)) and not Shown.Contains(';' + RuleName(Rule) + ';') then
         begin
-          Shown := Shown + Format(';%d;', [Rule.Id]);
-          Text := Text + Format('rule #%d: %s'#10, [Rule.Id, Rule.Text]);
+          Shown := Shown + ';' + RuleName(Rule) + ';';
+          Text := Text + Format('%s: %s'#10, [RuleName(Rule), Rule.Text]);
         end;
     if Text <> '' then
     begin
-      Memory.Store.SetState(Key, Shown);
-      Result := Context('PreToolUse', 'Rules of this project for this file:'#10 + Text);
+      Memory.Values.SetState(Key, Shown);
+      Result := Context('PreToolUse', 'Rules for this file:'#10 + Text);
     end;
   finally
     Check.Free;
     Memory.Close;
   end;
+end;
+
+// Before a shell command runs: a rule may refuse it.
+function BeforeCommand(AInput: TJSONValue; const AFolder: string): string;
+var
+  Memory: TOpened;
+  Rule: TNote;
+begin
+  Result := '';
+  var Command := '';
+  var Value: TJSONValue;
+  if not AInput.TryGetValue<TJSONValue>('tool_input.command', Value) then
+    Exit;
+  // One text, or the program and its arguments.
+  if Value is TJSONArray then
+    for var Part in TJSONArray(Value) do
+      Command := Command + Part.Value + ' '
+  else
+    Command := Value.Value;
+  var Root := RootOf(TPath.Combine(AFolder, '_'));
+  var Rules: TArray<TNote>;
+  if HasMemory(Root) then
+  begin
+    Memory.Open(Root);
+    try
+      Rules := AllRules(Memory.Store);
+    finally
+      Memory.Close;
+    end;
+  end
+  else
+    Rules := GlobalRules;
+  if Refusing(Rules, Command.Trim, Rule) then
+    Result := Deny(Format('This command is refused by %s: %s', [RuleName(Rule), Rule.Text]));
 end;
 
 // Errors and broken rules of the files that were just written.
@@ -306,7 +366,8 @@ begin
     var Root := RootOf(Path);
     var Pascal := MatchText(ExtractFileExt(Path), ['.pas', '.pp', '.dpr', '.dpk', '.lpr']) and (Root <> '') and
       PascalProject(Root);
-    if not Pascal and not HasMemory(Root) then
+    var Ruled := Governed(Root);
+    if not Pascal and not Ruled then
       Continue;
     Memory.Open(Root);
     try
@@ -318,11 +379,11 @@ begin
             Errors := Errors + Format('%s(%d,%d): %s [%s]'#10, [ExtractFileName(Path), Finding.Line, Finding.Col,
               Finding.Message, Finding.Rule]);
           end;
-      if Memory.Store <> nil then
+      if Ruled then
       begin
         // The checks before finishing are due again.
-        Memory.Store.SetState('edited:' + AInput.GetValue<string>('session_id', ''), '1');
-        var Check := TRuleCheck.Create(Memory.Store);
+        Memory.Values.SetState('edited:' + AInput.GetValue<string>('session_id', ''), '1');
+        var Check := TRuleCheck.Create(Memory.Store, Root);
         try
           // What the last commit broke already is not the business of this change.
           for var Violation in Check.Check(Path, True) do
@@ -383,14 +444,14 @@ begin
 end;
 
 // The checks to make before finishing, once after files were written; empty if there are none or nothing was.
-function FinishingChecks(AStore: TStore; const ASession: string): string;
+function FinishingChecks(AStore: TStore; const ARules: TArray<TNote>; const ASession: string): string;
 begin
   Result := '';
   if AStore.State('edited:' + ASession) <> '1' then
     Exit;
-  for var Rule in AStore.Notes('', 'rule', False) do
+  for var Rule in ARules do
     if Rule.AtDone then
-      Result := Result + Format('rule #%d: %s'#10, [Rule.Id, Rule.Text]);
+      Result := Result + Format('%s: %s'#10, [RuleName(Rule), Rule.Text]);
   if Result <> '' then
   begin
     AStore.SetState('edited:' + ASession, '');
@@ -406,7 +467,7 @@ var
 begin
   Result := '';
   var Root := RootOf(TPath.Combine(AFolder, '_'));
-  if not HasMemory(Root) then
+  if not Governed(Root) then
     Exit;
   Memory.Open(Root);
   try
@@ -415,7 +476,10 @@ begin
     var Open := '';
     var Signature := '';
     var Tasks := 0;
-    for var Note in Memory.Store.Notes('', '', False) do
+    var Notes: TArray<TNote> := nil;
+    if Memory.Store <> nil then
+      Notes := Memory.Store.Notes('', '', False);
+    for var Note in Notes do
       if (Note.Done = '') and (Note.Kind = 'goal') and Note.KeepGoing then
       begin
         Wanted := Wanted + Format('goal #%d: %s'#10, [Note.Id, Note.Text]);
@@ -447,7 +511,7 @@ begin
           'decision of the user is missing, say which one and stop.'));
       end;
     end;
-    var Checks := FinishingChecks(Memory.Store, Session);
+    var Checks := FinishingChecks(Memory.Values, AllRules(Memory.Store), Session);
     if Checks <> '' then
       Result := Hold(Checks);
   finally
@@ -475,6 +539,8 @@ begin
         Result := Stopping(Input, Folder)
       else if (Event = 'PreToolUse') and Editing then
         Result := BeforeEdit(Input, Folder)
+      else if Event = 'PreToolUse' then
+        Result := BeforeCommand(Input, Folder)
       else if (Event = 'PostToolUse') and Editing then
         Result := AfterEdit(Input, Folder)
       else if Event = 'PostToolUse' then

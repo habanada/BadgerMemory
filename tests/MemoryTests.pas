@@ -122,6 +122,8 @@ type
   TLintTests = class(TProjectTests)
   private
     function Rules(const ALines: array of string): string;
+    // The rules found in a unit with these lines in its implementation.
+    function Found(const ALines: array of string): string;
   public
     [Test]
     procedure LocalTypeOfANestedRoutineOutlivesTheFirstWalk;
@@ -139,6 +141,26 @@ type
     procedure DestructorRules;
     [Test]
     procedure UsualIdiomsAreAccepted;
+    [Test]
+    procedure ExceptionNotRaised;
+    [Test]
+    procedure FormatArguments;
+    [Test]
+    procedure SetterRecursion;
+    [Test]
+    procedure SelfAssignment;
+    [Test]
+    procedure IfThenSideEffect;
+    [Test]
+    procedure SizeOfPointer;
+    [Test]
+    procedure HandlerOrder;
+    [Test]
+    procedure ConstructorOnInstance;
+    [Test]
+    procedure PosArgumentsSwapped;
+    [Test]
+    procedure RaiseInFinally;
   end;
 
   [TestFixture]
@@ -782,6 +804,234 @@ begin
   finally
     Workspace.Free;
   end;
+end;
+
+function TLintTests.Found(const ALines: array of string): string;
+begin
+  var All: TArray<string> := ['unit Sample;', 'interface', 'implementation'];
+  for var Line in ALines do
+    All := All + [Line];
+  Result := Rules(All + ['end.']);
+end;
+
+procedure TLintTests.ExceptionNotRaised;
+begin
+  Assert.AreEqual('exception-not-raised', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  Exception.Create(''x'');',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  raise Exception.Create(''x'');',
+    'end;']));
+end;
+
+procedure TLintTests.FormatArguments;
+begin
+  Assert.AreEqual('format-args', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  L.Add(Format(''%s %d'', [S]));',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  L.Add(Format(''%0:s %0:s %% %*d %.2f'', [S, 4, 5, 1.5]));',
+    'end;']));
+end;
+
+procedure TLintTests.SetterRecursion;
+begin
+  Assert.AreEqual('setter-recursion', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'type',
+    '  TBox = class',
+    '  private',
+    '    FSize: Integer;',
+    '    procedure SetSize(AValue: Integer);',
+    '  public',
+    '    property Size: Integer read FSize write SetSize;',
+    '  end;',
+    'procedure TBox.SetSize(AValue: Integer);',
+    'begin',
+    '  Size := AValue;',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'type',
+    '  TBox = class',
+    '  private',
+    '    FSize: Integer;',
+    '    procedure SetSize(AValue: Integer);',
+    '  public',
+    '    property Size: Integer read FSize write SetSize;',
+    '  end;',
+    'procedure TBox.SetSize(AValue: Integer);',
+    'begin',
+    '  FSize := AValue;',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'type',
+    '  TBase = class',
+    '  private',
+    '    FOn: Boolean;',
+    '  public',
+    '    property Active: Boolean read FOn write FOn;',
+    '  end;',
+    '  TBox = class(TBase)',
+    '  private',
+    '    function GetActive: Boolean;',
+    '    procedure SetActive(AValue: Boolean);',
+    '  public',
+    '    property Active: Boolean read GetActive write SetActive;',
+    '  end;',
+    'function TBox.GetActive: Boolean;',
+    'begin',
+    '  Result := inherited Active;',
+    'end;',
+    'procedure TBox.SetActive(AValue: Boolean);',
+    'begin',
+    '  if AValue then',
+    '    Active := False;',
+    'end;']));
+end;
+
+procedure TLintTests.SelfAssignment;
+begin
+  Assert.AreEqual('self-assignment', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'var I: Integer;',
+    'begin',
+    '  I := I;',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  L.Capacity := L.Capacity;',
+    'end;']));
+end;
+
+procedure TLintTests.IfThenSideEffect;
+begin
+  Assert.AreEqual('ifthen-side-effect', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  L.Add(IfThen(L.Count > 0, L[0], ''''));',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  L.Add(IfThen(S = '''', ''a'', S));',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(L: TStringList);',
+    'begin',
+    '  L.Add(IfThen(L.Count > 0, ''a'' + L.CommaText, ''''));',
+    'end;']));
+end;
+
+procedure TLintTests.SizeOfPointer;
+begin
+  Assert.AreEqual('sizeof-pointer', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'type',
+    '  TData = record',
+    '    A: Integer;',
+    '  end;',
+    '  PData = ^TData;',
+    'procedure Clear(P: PData);',
+    'begin',
+    '  FillChar(P^, SizeOf(P), 0);',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'type',
+    '  TData = record',
+    '    A: Integer;',
+    '  end;',
+    '  PData = ^TData;',
+    'procedure Clear(P: PData);',
+    'begin',
+    '  FillChar(P^, SizeOf(P^), 0);',
+    'end;']));
+end;
+
+procedure TLintTests.HandlerOrder;
+begin
+  Assert.AreEqual('except-handler-order', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  try',
+    '    L.Clear;',
+    '  except',
+    '    on E: Exception do L.Add(''a'');',
+    '    on E: EConvertError do L.Add(''b'');',
+    '  end;',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  try',
+    '    L.Clear;',
+    '  except',
+    '    on E: EConvertError do L.Add(''a'');',
+    '    on E: Exception do L.Add(''b'');',
+    '  end;',
+    'end;']));
+end;
+
+procedure TLintTests.ConstructorOnInstance;
+begin
+  Assert.AreEqual('constructor-on-instance', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  L.Create;',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  L := TStringList.Create;',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'function Make: TStringList;',
+    'begin',
+    '  Result := TStringList(TStringList.NewInstance);',
+    '  Result.Create;',
+    'end;']));
+end;
+
+procedure TLintTests.PosArgumentsSwapped;
+begin
+  Assert.AreEqual('pos-arguments-swapped', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  if Pos(S, '','') > 0 then L.Clear;',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  if Pos('','', S) > 0 then L.Clear;',
+    'end;']));
+end;
+
+procedure TLintTests.RaiseInFinally;
+begin
+  Assert.AreEqual('raise-in-finally', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  try',
+    '    L.Clear;',
+    '  finally',
+    '    raise Exception.Create(''x'');',
+    '  end;',
+    'end;']));
+  Assert.AreEqual('', Found(['uses System.SysUtils, System.StrUtils, System.Classes;',
+    'procedure Run(const S: string; L: TStringList);',
+    'begin',
+    '  try',
+    '    L.Clear;',
+    '  finally',
+    '    L.Sort;',
+    '  end;',
+    'end;']));
 end;
 
 procedure TLintTests.LeakWithoutFinally;

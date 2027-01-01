@@ -187,7 +187,9 @@ not reveal.
 
 `leak-without-finally`, `create-inside-try`, `update-without-finally`, `swallowed-exception`, `empty-finally`,
 `pointer-truncation`, `unknown-rtl-name`, `nested-loop-variable`, `destructor-without-override`,
-`destructor-without-inherited`, `directive-in-comment`, `mixed-line-endings`, `with-statement`, and syntax errors.
+`destructor-without-inherited`, `directive-in-comment`, `mixed-line-endings`, `with-statement`, `exception-not-raised`, `format-args`, `setter-recursion`, `self-assignment`,
+`ifthen-side-effect`, `sizeof-pointer`, `except-handler-order`, `constructor-on-instance`,
+`pos-arguments-swapped`, `raise-in-finally`, and syntax errors.
 An `except` block that holds a comment counts as intended.
 
 ## Limits

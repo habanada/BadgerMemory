@@ -67,6 +67,7 @@
         <DCCReference Include="..\src\index\BadgerMemory.Features.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.TreeRules.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.TypeRules.pas"/>
+        <DCCReference Include="..\src\index\BadgerMemory.BugRules.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Lint.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Store.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Knowledge.pas"/>

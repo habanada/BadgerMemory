@@ -32,6 +32,7 @@ uses
   BadgerMemory.Features in 'src\index\BadgerMemory.Features.pas',
   BadgerMemory.TreeRules in 'src\index\BadgerMemory.TreeRules.pas',
   BadgerMemory.TypeRules in 'src\index\BadgerMemory.TypeRules.pas',
+  BadgerMemory.BugRules in 'src\index\BadgerMemory.BugRules.pas',
   BadgerMemory.Lint in 'src\index\BadgerMemory.Lint.pas',
   BadgerMemory.Store in 'src\index\BadgerMemory.Store.pas',
   BadgerMemory.Knowledge in 'src\index\BadgerMemory.Knowledge.pas',

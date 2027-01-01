@@ -33,7 +33,7 @@ implementation
 uses
   System.StrUtils, BadgerMemory.Ast, BadgerMemory.Lexer, BadgerMemory.Preprocessor, BadgerMemory.Resolver,
   BadgerMemory.Dfm, BadgerMemory.Forms,
-  BadgerMemory.Diagnose, BadgerMemory.TreeRules;
+  BadgerMemory.Diagnose, BadgerMemory.TreeRules, BadgerMemory.BugRules;
 
 type
   TLinter = class
@@ -617,6 +617,15 @@ begin
         end);
       Linter.FResolver := Resolver;
       Linter.Visit(Model.Parsed.Root);
+      CheckBugs(Model.Parsed.Root, Resolver,
+        function(ANode: TNode): TSymbol
+        begin
+          Result := Linter.SymbolAt(ANode);
+        end,
+        procedure(ANode: TNode; const ARule, AMessage: string)
+        begin
+          Linter.Add(ANode, svWarning, ARule, AMessage);
+        end);
       Linter.CheckText(AWorkspace.TextOf(AFile));
     end;
     // A name the rules explain is not reported a second time.

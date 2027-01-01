@@ -12,6 +12,8 @@ parser and resolver:
 
 No compiler is needed to read a project.
 
+[Video: the VS Code extension](https://github.com/habanada/BadgerMemory/releases/download/v1.0.0/badgermemory-vscode.mp4) (94 s, no sound)
+
 ## Install
 
 The [releases](https://github.com/habanada/BadgerMemory/releases) hold an archive with the program, the VS Code extension and

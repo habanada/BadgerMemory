@@ -34,6 +34,8 @@ uses
   BadgerMemory.Store in '..\src\index\BadgerMemory.Store.pas',
   BadgerMemory.Knowledge in '..\src\index\BadgerMemory.Knowledge.pas',
   BadgerMemory.Hook in '..\src\BadgerMemory.Hook.pas',
+  BadgerMemory.Setup in '..\src\BadgerMemory.Setup.pas',
+  SetupTests in 'SetupTests.pas',
   BadgerMemory.Check in '..\src\index\BadgerMemory.Check.pas',
   BadgerMemory.Coverage in '..\src\index\BadgerMemory.Coverage.pas',
   BadgerMemory.Tools in '..\src\BadgerMemory.Tools.pas',

@@ -12,6 +12,10 @@ parser and resolver:
 
 No compiler is needed to read a project.
 
+## Install
+
+[INSTALL.md](INSTALL.md) describes the build, the connection to coding agents with `badger setup` and the removal.
+
 ## Build
 
 Open `badger.dproj` in Delphi 13 and build for Win64 (other Delphi versions are untested). The program is written to `bin\badger.exe`. SQLite is

@@ -71,6 +71,8 @@
         <DCCReference Include="..\src\index\BadgerMemory.Store.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Knowledge.pas"/>
         <DCCReference Include="..\src\BadgerMemory.Hook.pas"/>
+        <DCCReference Include="..\src\BadgerMemory.Setup.pas"/>
+        <DCCReference Include="SetupTests.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Check.pas"/>
         <DCCReference Include="..\src\index\BadgerMemory.Coverage.pas"/>
         <DCCReference Include="..\src\BadgerMemory.Commands.pas"/>

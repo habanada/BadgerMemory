@@ -39,6 +39,7 @@ uses
   BadgerMemory.Coverage in 'src\index\BadgerMemory.Coverage.pas',
   BadgerMemory.Tools in 'src\BadgerMemory.Tools.pas',
   BadgerMemory.Hook in 'src\BadgerMemory.Hook.pas',
+  BadgerMemory.Setup in 'src\BadgerMemory.Setup.pas',
   BadgerMemory.Commands in 'src\BadgerMemory.Commands.pas',
   BadgerMemory.Stdio in 'src\server\BadgerMemory.Stdio.pas',
   BadgerMemory.Lsp in 'src\server\BadgerMemory.Lsp.pas',
@@ -75,6 +76,7 @@ const
     '  badger patch <file> <patch>    exact replacements "<<<< old ==== new >>>>", "-" reads standard input'#10 +
     '  badger build <file.dproj>      build in the IDE, record errors, name earlier solutions (--ide <pid>)'#10 +
     '  badger test <file.dproj>       build and run DUnitX tests, print totals and failures'#10 +
+    '  badger setup [--apply]         connect the coding agents (--agent claude|codex, --remove)'#10 +
     '  badger hook                    answer to a hook of a coding agent on standard input'#10 +
     '  badger errors [path]           compile errors found without the compiler'#10 +
     '  badger missing <file>          unknown names and the units that declare them'#10 +
@@ -120,7 +122,8 @@ var
   InImplementation: Boolean;
   KeepGoing: Boolean;
   Forbid, Require, Masks, Area, Protect, Moment, Refused, SwitchOff, SwitchOn: string;
-  Global: Boolean;
+  Global, Remove: Boolean;
+  Agent: string;
   Ide: Integer;
   Values: TStringList;
 
@@ -204,6 +207,10 @@ begin
       SwitchOff := Following
     else if Value = '--on' then
       SwitchOn := Following
+    else if Value = '--agent' then
+      Agent := Following
+    else if Value = '--remove' then
+      Remove := True
     else if Value = '--global' then
       Global := True
     else if Value = '--implementation' then
@@ -478,6 +485,11 @@ var
 begin
   ReadArguments;
   Need(Command);
+  if Command = 'setup' then
+  begin
+    Write(SetupAgents(ParamStr(0), Agent, Apply, Remove));
+    Exit;
+  end;
   if Command = 'hook' then
   begin
     RunHook;
